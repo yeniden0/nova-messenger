@@ -1,58 +1,60 @@
-import express from "express";
-import helmet from "helmet";
-import compression from "compression";
-import cors from "cors";
-import rateLimit from "express-rate-limit";
-import { Pool } from "pg";
-import argon2 from "argon2";
-import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
-import { WebSocketServer, WebSocket } from "ws";
-import { z } from "zod";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import express from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import rateLimit from 'express-rate-limit';
+import { Pool } from 'pg';
+import argon2 from 'argon2';
+import { randomBytes, createHash, randomUUID } from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
+import { z } from 'zod';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSL === "disable" ? false : { rejectUnauthorized: false } });
 const PORT = Number(process.env.PORT || 3000);
-const PUBLIC_URL = process.env.PUBLIC_URL || "";
-const TOKEN_TTL_HOURS = 24 * 30;
+if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL ortam değişkeni gerekli.');
+const db = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.PGSSL === 'disable' ? false : { rejectUnauthorized: false },
+  max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+});
+const hash = value => createHash('sha256').update(value).digest('hex');
+const newToken = () => randomBytes(32).toString('base64url');
 const sockets = new Map();
-
-app.set("trust proxy", 1);
-app.use(helmet({ contentSecurityPolicy: false }));
-app.use(compression());
-app.use(cors({ origin: process.env.ALLOWED_ORIGIN ? process.env.ALLOWED_ORIGIN.split(",") : true }));
-app.use(express.json({ limit: "64kb" }));
-app.use("/api/", rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: true, legacyHeaders: false }));
-app.use(express.static(path.join(__dirname, "public")));
-
-const usernameSchema = z.string().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
+const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
 const passwordSchema = z.string().min(12).max(200);
-const b64Schema = z.string().min(20).max(20000).regex(/^[A-Za-z0-9+/=_-]+$/);
-const publicKeySchema = z.string().min(80).max(12000);
-const hashToken = t => createHash("sha256").update(t).digest("hex");
-const randomToken = () => randomBytes(32).toString("base64url");
+const publicKeySchema = z.string().min(40).max(5000);
+const encryptedVaultSchema = z.string().min(40).max(10000);
+const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+app.set('trust proxy', 1);
+app.use(helmet({ contentSecurityPolicy: false }));
+const allowedOrigins = (process.env.ALLOWED_ORIGIN || '').split(',').map(x => x.trim()).filter(Boolean);
+app.use(cors({ origin: allowedOrigins.length ? allowedOrigins : false }));
+app.use(express.json({ limit: '128kb' }));
+app.use('/api', rateLimit({ windowMs: 60_000, limit: 100, standardHeaders: true, legacyHeaders: false }));
+const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
 
 async function init() {
-  await pool.query(`
+  await db.query(`
     CREATE TABLE IF NOT EXISTS users (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      id UUID PRIMARY KEY,
       username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
-      recovery_hash TEXT NOT NULL,
       public_key TEXT NOT NULL,
-      password_vault TEXT NOT NULL,
-      recovery_vault TEXT NOT NULL,
+      recovery_hash TEXT,
+      recovery_vault TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hash TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_vault TEXT;
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       expires_at TIMESTAMPTZ NOT NULL
     );
     CREATE TABLE IF NOT EXISTS messages (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      id UUID PRIMARY KEY,
       sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       ciphertext TEXT NOT NULL,
@@ -62,143 +64,194 @@ async function init() {
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
   `);
 }
-async function auth(req, res, next) {
-  const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-  if (!token) return res.status(401).json({ error: "Oturum gerekli." });
-  const result = await pool.query(
-    "SELECT u.id,u.username,u.public_key FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()",
-    [hashToken(token)]
-  );
-  if (!result.rowCount) return res.status(401).json({ error: "Oturum geçersiz veya süresi dolmuş." });
-  req.user = result.rows[0]; req.token = token; next();
-}
-const asyncRoute = fn => (req,res,next) => Promise.resolve(fn(req,res,next)).catch(next);
 
-app.get("/api/health", asyncRoute(async (_req,res) => {
-  await pool.query("SELECT 1");
-  res.json({ ok: true, service: "nova-messenger", database: "connected" });
+async function auth(req, res, next) {
+  try {
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!token) return res.status(401).json({ error: 'Oturum gerekli.' });
+    const q = await db.query(
+      `SELECT u.id,u.username,u.public_key AS "publicKey" FROM sessions s JOIN users u ON u.id=s.user_id
+       WHERE s.token_hash=$1 AND s.expires_at>now()`, [hash(token)]
+    );
+    if (!q.rowCount) return res.status(401).json({ error: 'Oturum geçersiz veya süresi dolmuş.' });
+    req.user = q.rows[0];
+    req.token = token;
+    next();
+  } catch (error) { next(error); }
+}
+
+app.get('/api/health', asyncRoute(async (_req, res) => {
+  await db.query('SELECT 1');
+  res.json({ ok: true, service: 'nova-api', database: 'connected' });
 }));
 
-app.post("/api/register", asyncRoute(async (req,res) => {
-  const schema = z.object({
-    username: usernameSchema, password: passwordSchema,
-    recoveryKey: z.string().min(30).max(100),
-    publicKey: publicKeySchema, passwordVault: b64Schema, recoveryVault: b64Schema
-  });
-  const data = schema.parse(req.body);
+app.post('/api/register', authLimiter, asyncRoute(async (req, res) => {
+  const data = z.object({
+    username: usernameSchema,
+    password: passwordSchema,
+    publicKey: publicKeySchema,
+    recoveryKey: z.string().min(35).max(100),
+    recoveryVault: encryptedVaultSchema
+  }).parse(req.body);
+  const id = randomUUID();
   const passwordHash = await argon2.hash(data.password, { type: argon2.argon2id });
   const recoveryHash = await argon2.hash(data.recoveryKey, { type: argon2.argon2id });
-  const client = await pool.connect();
+  const token = newToken();
+  const client = await db.connect();
   try {
-    await client.query("BEGIN");
-    const u = await client.query(
-      `INSERT INTO users(username,password_hash,recovery_hash,public_key,password_vault,recovery_vault)
-       VALUES(lower($1),$2,$3,$4,$5,$6) RETURNING id,username,public_key,password_vault`,
-      [data.username,passwordHash,recoveryHash,data.publicKey,data.passwordVault,data.recoveryVault]
+    await client.query('BEGIN');
+    await client.query(
+      `INSERT INTO users(id,username,password_hash,public_key,recovery_hash,recovery_vault)
+       VALUES($1,$2,$3,$4,$5,$6)`,
+      [id, data.username.toLowerCase(), passwordHash, data.publicKey, recoveryHash, data.recoveryVault]
     );
-    const token = randomToken();
-    await client.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+ interval '720 hours')", [hashToken(token),u.rows[0].id]);
-    await client.query("COMMIT");
-    res.status(201).json({ token, user: { id:u.rows[0].id, username:u.rows[0].username, publicKey:u.rows[0].public_key, passwordVault:u.rows[0].password_vault } });
-  } catch(e) { await client.query("ROLLBACK"); if(e.code==="23505") return res.status(409).json({error:"Bu kullanıcı adı alınmış."}); throw e; }
-  finally { client.release(); }
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), id]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.code === '23505') return res.status(409).json({ error: 'Bu kullanıcı adı alınmış.' });
+    throw error;
+  } finally { client.release(); }
+  res.status(201).json({ token, user: { id, username: data.username.toLowerCase(), publicKey: data.publicKey } });
 }));
 
-app.post("/api/login", asyncRoute(async (req,res) => {
+app.post('/api/login', authLimiter, asyncRoute(async (req, res) => {
   const data = z.object({ username: usernameSchema, password: passwordSchema }).parse(req.body);
-  const q = await pool.query("SELECT * FROM users WHERE username=lower($1)", [data.username]);
-  if (!q.rowCount || !(await argon2.verify(q.rows[0].password_hash,data.password))) return res.status(401).json({error:"Kullanıcı adı veya şifre hatalı."});
-  const u=q.rows[0], token=randomToken();
-  await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '720 hours')",[hashToken(token),u.id]);
-  res.json({token,user:{id:u.id,username:u.username,publicKey:u.public_key,passwordVault:u.password_vault}});
+  const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
+  if (!q.rowCount || !(await argon2.verify(q.rows[0].password_hash, data.password))) {
+    return res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
+  }
+  const user = q.rows[0];
+  const token = newToken();
+  await db.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), user.id]);
+  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key } });
 }));
 
-app.get("/api/recovery-vault/:username", asyncRoute(async(req,res)=>{
-  const name=usernameSchema.parse(req.params.username);
-  const q=await pool.query("SELECT recovery_vault FROM users WHERE username=lower($1)",[name]);
-  if(!q.rowCount) return res.status(404).json({error:"Kullanıcı bulunamadı."});
-  res.json({recoveryVault:q.rows[0].recovery_vault});
+app.get('/api/recovery-vault/:username', authLimiter, asyncRoute(async (req, res) => {
+  const username = usernameSchema.parse(req.params.username).toLowerCase();
+  const q = await db.query('SELECT recovery_vault FROM users WHERE username=$1', [username]);
+  if (!q.rowCount || !q.rows[0].recovery_vault) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
+  res.json({ recoveryVault: q.rows[0].recovery_vault });
 }));
 
-app.post("/api/recover", asyncRoute(async (req,res) => {
-  const data = z.object({ username:usernameSchema, recoveryKey:z.string().min(30).max(100), newPassword:passwordSchema, newPasswordVault:b64Schema }).parse(req.body);
-  const q=await pool.query("SELECT * FROM users WHERE username=lower($1)",[data.username]);
-  if(!q.rowCount || !(await argon2.verify(q.rows[0].recovery_hash,data.recoveryKey))) return res.status(401).json({error:"Kurtarma anahtarı doğrulanamadı."});
-  const passwordHash=await argon2.hash(data.newPassword,{type:argon2.argon2id});
-  await pool.query("UPDATE users SET password_hash=$1,password_vault=$2 WHERE id=$3",[passwordHash,data.newPasswordVault,q.rows[0].id]);
-  await pool.query("DELETE FROM sessions WHERE user_id=$1",[q.rows[0].id]);
-  const token=randomToken();
-  await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '720 hours')",[hashToken(token),q.rows[0].id]);
-  res.json({token,user:{id:q.rows[0].id,username:q.rows[0].username,publicKey:q.rows[0].public_key,passwordVault:data.newPasswordVault}});
+app.post('/api/recover', authLimiter, asyncRoute(async (req, res) => {
+  const data = z.object({
+    username: usernameSchema,
+    recoveryKey: z.string().min(35).max(100),
+    newPassword: passwordSchema
+  }).parse(req.body);
+  const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
+  if (!q.rowCount || !q.rows[0].recovery_hash || !(await argon2.verify(q.rows[0].recovery_hash, data.recoveryKey))) {
+    return res.status(401).json({ error: 'Kurtarma anahtarı doğrulanamadı.' });
+  }
+  const user = q.rows[0];
+  const passwordHash = await argon2.hash(data.newPassword, { type: argon2.argon2id });
+  const token = newToken();
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [passwordHash, user.id]);
+    await client.query('DELETE FROM sessions WHERE user_id=$1', [user.id]);
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), user.id]);
+    await client.query('COMMIT');
+  } catch (error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
+  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault });
 }));
 
-app.post("/api/logout", auth, asyncRoute(async(req,res)=>{
-  await pool.query("DELETE FROM sessions WHERE token_hash=$1",[hashToken(req.token)]);
-  res.json({ok:true});
+app.get('/api/me', auth, (req, res) => res.json(req.user));
+app.post('/api/logout', auth, asyncRoute(async (req, res) => {
+  await db.query('DELETE FROM sessions WHERE token_hash=$1', [hash(req.token)]);
+  res.json({ ok: true });
 }));
-
-app.get("/api/users/:username", auth, asyncRoute(async(req,res)=>{
-  const name=usernameSchema.parse(req.params.username);
-  const q=await pool.query("SELECT username,public_key FROM users WHERE username=lower($1)",[name]);
-  if(!q.rowCount) return res.status(404).json({error:"Kullanıcı bulunamadı."});
+app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
+  const username = usernameSchema.parse(req.params.username).toLowerCase();
+  const q = await db.query('SELECT username,public_key AS "publicKey" FROM users WHERE username=$1', [username]);
+  if (!q.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
   res.json(q.rows[0]);
 }));
-
-app.get("/api/me", auth, (req,res)=>res.json({id:req.user.id,username:req.user.username,publicKey:req.user.public_key,profileUrl:`${PUBLIC_URL}/u/${req.user.username}`}));
-
-app.get("/api/messages/pending", auth, asyncRoute(async(req,res)=>{
-  const q=await pool.query("SELECT m.id,u.username AS sender,ciphertext,m.created_at FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.recipient_id=$1 ORDER BY m.created_at ASC LIMIT 200",[req.user.id]);
-  res.json({messages:q.rows});
+app.get('/api/messages/pending', auth, asyncRoute(async (req, res) => {
+  const q = await db.query(
+    `SELECT m.id,u.username AS sender,m.ciphertext,m.created_at AS "createdAt"
+     FROM messages m JOIN users u ON u.id=m.sender_id
+     WHERE m.recipient_id=$1 ORDER BY m.created_at ASC LIMIT 200`, [req.user.id]
+  );
+  res.json({ messages: q.rows });
+}));
+app.post('/api/messages', auth, asyncRoute(async (req, res) => {
+  const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(100000) }).parse(req.body);
+  const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
+  if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
+  if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
+  const id = randomUUID();
+  const saved = await db.query(
+    'INSERT INTO messages(id,sender_id,recipient_id,ciphertext) VALUES($1,$2,$3,$4) RETURNING created_at',
+    [id, req.user.id, recipient.rows[0].id, data.ciphertext]
+  );
+  const packet = { type: 'message', id, from: req.user.username, ciphertext: data.ciphertext, createdAt: saved.rows[0].created_at };
+  const peer = sockets.get(recipient.rows[0].id);
+  if (peer?.readyState === WebSocket.OPEN) { try { peer.send(JSON.stringify(packet)); } catch { /* Mesaj veritabanında bekler. */ } }
+  res.status(201).json({ id, createdAt: saved.rows[0].created_at });
+}));
+app.delete('/api/messages/:id', auth, asyncRoute(async (req, res) => {
+  await db.query('DELETE FROM messages WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
+  res.json({ ok: true });
 }));
 
-app.post("/api/messages", auth, asyncRoute(async(req,res)=>{
-  const data=z.object({to:usernameSchema,ciphertext:b64Schema}).parse(req.body);
-  const recipient=await pool.query("SELECT id FROM users WHERE username=lower($1)",[data.to]);
-  if(!recipient.rowCount) return res.status(404).json({error:"Alıcı bulunamadı."});
-  if(recipient.rows[0].id===req.user.id) return res.status(400).json({error:"Kendinize mesaj gönderemezsiniz."});
-  const q=await pool.query("INSERT INTO messages(sender_id,recipient_id,ciphertext) VALUES($1,$2,$3) RETURNING id,created_at",[req.user.id,recipient.rows[0].id,data.ciphertext]);
-  const packet={type:"message",id:q.rows[0].id,from:req.user.username,ciphertext:data.ciphertext,createdAt:q.rows[0].created_at};
-  const peer=sockets.get(recipient.rows[0].id);
-  if(peer?.readyState===WebSocket.OPEN) peer.send(JSON.stringify(packet));
-  res.status(201).json({id:q.rows[0].id,createdAt:q.rows[0].created_at});
+// Public profile link: browser fallback that opens the installed mobile app.
+app.get('/u/:username', asyncRoute(async (req, res) => {
+  const username = usernameSchema.parse(req.params.username).toLowerCase();
+  const q = await db.query('SELECT username FROM users WHERE username=$1', [username]);
+  if (!q.rowCount) return res.status(404).type('html').send('<!doctype html><meta charset=\"utf-8\"><title>NOVA</title><h1>Kullanıcı bulunamadı</h1>');
+  const safeName = q.rows[0].username;
+  const deepLink = `nova://user/${encodeURIComponent(safeName)}`;
+  res.set('Cache-Control', 'no-store');
+  res.type('html').send(`<!doctype html><html lang=\"tr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>NOVA — @${safeName}</title><style>body{font:16px system-ui;background:#f5f6fa;color:#202438;display:grid;place-items:center;min-height:90vh;margin:0}.card{background:white;padding:28px;border-radius:18px;max-width:360px;text-align:center}a{display:inline-block;background:#5268ee;color:white;text-decoration:none;padding:14px 22px;border-radius:12px;font-weight:700}</style></head><body><main class=\"card\"><h1>NOVA</h1><p><b>@${safeName}</b> ile sohbet başlat</p><a href=\"${deepLink}\">NOVA uygulamasında aç</a><p>Uygulama yüklü değilse önce NOVA'yı yükleyin.</p></main><script>setTimeout(()=>{location.href=${JSON.stringify(deepLink)}},350)</script></body></html>`);
 }));
 
-app.delete("/api/messages/:id", auth, asyncRoute(async(req,res)=>{
-  await pool.query("DELETE FROM messages WHERE id=$1 AND recipient_id=$2",[req.params.id,req.user.id]);
-  res.json({ok:true});
-}));
-
-app.get("/u/:username", (req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
-app.get("*", (req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
-
-app.use((err,_req,res,_next)=>{
-  if(err instanceof z.ZodError) return res.status(400).json({error:"Geçersiz bilgi.",details:err.issues.map(x=>x.path.join("."))});
-  console.error(err); res.status(500).json({error:"Sunucu hatası."});
+app.use((error, _req, res, _next) => {
+  if (error instanceof z.ZodError) return res.status(400).json({ error: 'Girilen bilgiler geçersiz.' });
+  console.error(error);
+  res.status(500).json({ error: 'Sunucu hatası.' });
 });
 
 await init();
-const server=app.listen(PORT,()=>console.log(`NOVA listening on ${PORT}`));
-const wss=new WebSocketServer({noServer:true});
-server.on("upgrade",async(req,socket,head)=>{
-  try{
-    const url=new URL(req.url,"http://localhost");
-    if(url.pathname!=="/ws") return socket.destroy();
-    const token=url.searchParams.get("token");
-    if(!token) return socket.destroy();
-    const q=await pool.query("SELECT user_id FROM sessions WHERE token_hash=$1 AND expires_at>now()",[hashToken(token)]);
-    if(!q.rowCount) return socket.destroy();
-    wss.handleUpgrade(req,socket,head,ws=>{ws.userId=q.rows[0].user_id;wss.emit("connection",ws);});
-  }catch{socket.destroy();}
+const server = app.listen(PORT, () => console.log(`NOVA API ${PORT} portunda çalışıyor.`));
+const wss = new WebSocketServer({ noServer: true });
+server.on('upgrade', async (req, socket, head) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const token = url.searchParams.get('token');
+    if (url.pathname !== '/ws' || !token) return socket.destroy();
+    const q = await db.query('SELECT user_id FROM sessions WHERE token_hash=$1 AND expires_at>now()', [hash(token)]);
+    if (!q.rowCount) return socket.destroy();
+    wss.handleUpgrade(req, socket, head, ws => {
+      ws.userId = q.rows[0].user_id;
+      wss.emit('connection', ws);
+    });
+  } catch { socket.destroy(); }
 });
-wss.on("connection",ws=>{
-  const old=sockets.get(ws.userId); if(old) old.close();
-  sockets.set(ws.userId,ws);
-  ws.on("message",async raw=>{
-    try{
-      const msg=JSON.parse(raw.toString());
-      if(msg.type==="ack" && typeof msg.id==="string") await pool.query("DELETE FROM messages WHERE id=$1 AND recipient_id=$2",[msg.id,ws.userId]);
-      if(msg.type==="ping") ws.send(JSON.stringify({type:"pong"}));
-    }catch{}
+wss.on('connection', ws => {
+  const previous = sockets.get(ws.userId);
+  if (previous) previous.close();
+  sockets.set(ws.userId, ws);
+  ws.on('message', async raw => {
+    try {
+      const message = JSON.parse(raw.toString());
+      if (message.type === 'ack' && typeof message.id === 'string') {
+        await db.query('DELETE FROM messages WHERE id=$1 AND recipient_id=$2', [message.id, ws.userId]);
+      }
+      if (message.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
+    } catch { /* Geçersiz WS paketi yok sayılır. */ }
   });
-  ws.on("close",()=>{if(sockets.get(ws.userId)===ws)sockets.delete(ws.userId);});
+  ws.on('close', () => { if (sockets.get(ws.userId) === ws) sockets.delete(ws.userId); });
 });
+
+async function shutdown() {
+  server.close();
+  for (const socket of sockets.values()) socket.close();
+  await db.end();
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
