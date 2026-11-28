@@ -33,7 +33,11 @@ const allowedOrigins = (process.env.ALLOWED_ORIGIN || '').split(',').map(x => x.
 app.use(cors({ origin: allowedOrigins.length ? allowedOrigins : false }));
 app.use(express.json({ limit: '128kb' }));
 app.use('/api', rateLimit({ windowMs: 60_000, limit: 100, standardHeaders: true, legacyHeaders: false }));
-const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
+// Keep authentication limits separate so a login attempt cannot consume
+// the registration or recovery allowance for the same browser/IP.
+const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla giriş denemesi. Lütfen biraz bekleyip tekrar deneyin.' } });
+const registerLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla hesap oluşturma denemesi. Daha sonra tekrar deneyin.' } });
+const recoveryLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla kurtarma denemesi. Lütfen biraz bekleyip tekrar deneyin.' } });
 app.get('/', (req, res) => {
 
   res.sendFile('index.html', {
@@ -98,7 +102,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
   res.json({ ok: true, service: 'nova-api', database: 'connected' });
 }));
 
-app.post('/api/register', authLimiter, asyncRoute(async (req, res) => {
+app.post('/api/register', registerLimiter, asyncRoute(async (req, res) => {
   const data = z.object({
     username: usernameSchema,
     password: passwordSchema,
@@ -128,7 +132,7 @@ app.post('/api/register', authLimiter, asyncRoute(async (req, res) => {
   res.status(201).json({ token, user: { id, username: data.username.toLowerCase(), publicKey: data.publicKey } });
 }));
 
-app.post('/api/login', authLimiter, asyncRoute(async (req, res) => {
+app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
   const data = z.object({ username: usernameSchema, password: passwordSchema }).parse(req.body);
   const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
   if (!q.rowCount || !(await argon2.verify(q.rows[0].password_hash, data.password))) {
@@ -140,14 +144,14 @@ app.post('/api/login', authLimiter, asyncRoute(async (req, res) => {
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key } });
 }));
 
-app.get('/api/recovery-vault/:username', authLimiter, asyncRoute(async (req, res) => {
+app.get('/api/recovery-vault/:username', recoveryLimiter, asyncRoute(async (req, res) => {
   const username = usernameSchema.parse(req.params.username).toLowerCase();
   const q = await db.query('SELECT recovery_vault FROM users WHERE username=$1', [username]);
   if (!q.rowCount || !q.rows[0].recovery_vault) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
   res.json({ recoveryVault: q.rows[0].recovery_vault });
 }));
 
-app.post('/api/recover', authLimiter, asyncRoute(async (req, res) => {
+app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   const data = z.object({
     username: usernameSchema,
     recoveryKey: z.string().min(35).max(100),
