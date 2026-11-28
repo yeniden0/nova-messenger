@@ -59,10 +59,12 @@ async function init() {
       public_key TEXT NOT NULL,
       recovery_hash TEXT,
       recovery_vault TEXT,
+      password_vault TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hash TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_vault TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS password_vault TEXT;
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -111,7 +113,8 @@ app.post('/api/register', registerLimiter, asyncRoute(async (req, res) => {
     password: passwordSchema,
     publicKey: publicKeySchema,
     recoveryKey: z.string().min(35).max(100),
-    recoveryVault: encryptedVaultSchema
+    recoveryVault: encryptedVaultSchema,
+    passwordVault: encryptedVaultSchema
   }).parse(req.body);
   const id = randomUUID();
   const passwordHash = await argon2.hash(data.password, { type: argon2.argon2id });
@@ -121,9 +124,9 @@ app.post('/api/register', registerLimiter, asyncRoute(async (req, res) => {
   try {
     await client.query('BEGIN');
     await client.query(
-      `INSERT INTO users(id,username,password_hash,public_key,recovery_hash,recovery_vault)
-       VALUES($1,$2,$3,$4,$5,$6)`,
-      [id, data.username.toLowerCase(), passwordHash, data.publicKey, recoveryHash, data.recoveryVault]
+      `INSERT INTO users(id,username,password_hash,public_key,recovery_hash,recovery_vault,password_vault)
+       VALUES($1,$2,$3,$4,$5,$6,$7)`,
+      [id, data.username.toLowerCase(), passwordHash, data.publicKey, recoveryHash, data.recoveryVault, data.passwordVault]
     );
     await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), id]);
     await client.query('COMMIT');
@@ -144,7 +147,7 @@ app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
   const user = q.rows[0];
   const token = newToken();
   await db.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), user.id]);
-  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key } });
+  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, passwordVault: user.password_vault });
 }));
 
 app.get('/api/recovery-vault/:username', recoveryLimiter, asyncRoute(async (req, res) => {
@@ -158,7 +161,8 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   const data = z.object({
     username: usernameSchema,
     recoveryKey: z.string().min(35).max(100),
-    newPassword: passwordSchema
+    newPassword: passwordSchema,
+    passwordVault: encryptedVaultSchema
   }).parse(req.body);
   const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
   if (!q.rowCount || !q.rows[0].recovery_hash || !(await argon2.verify(q.rows[0].recovery_hash, data.recoveryKey))) {
@@ -170,16 +174,21 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
-    await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [passwordHash, user.id]);
+    await client.query('UPDATE users SET password_hash=$1,password_vault=$2 WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
     await client.query('DELETE FROM sessions WHERE user_id=$1', [user.id]);
     await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), user.id]);
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
-  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault });
+  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault, passwordVault: data.passwordVault });
 }));
 
 app.get('/api/me', auth, (req, res) => res.json(req.user));
+app.post('/api/keys/password-vault', auth, asyncRoute(async (req, res) => {
+  const data = z.object({ passwordVault: encryptedVaultSchema }).parse(req.body);
+  await db.query('UPDATE users SET password_vault=$1 WHERE id=$2', [data.passwordVault, req.user.id]);
+  res.json({ ok: true });
+}));
 app.post('/api/logout', auth, asyncRoute(async (req, res) => {
   await db.query('DELETE FROM sessions WHERE token_hash=$1', [hash(req.token)]);
   res.json({ ok: true });
