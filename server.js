@@ -34,7 +34,15 @@ app.use(cors({ origin: allowedOrigins.length ? allowedOrigins : false }));
 app.use(express.json({ limit: '128kb' }));
 app.use('/api', rateLimit({ windowMs: 60_000, limit: 100, standardHeaders: true, legacyHeaders: false }));
 const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false });
+app.get('/', (req, res) => {
 
+  res.sendFile('index.html', {
+
+    root: process.cwd()
+
+  });
+
+});
 async function init() {
   await db.query(`
     CREATE TABLE IF NOT EXISTS users (
