@@ -28,6 +28,9 @@ const encryptedVaultSchema = z.string().min(40).max(10000);
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 app.set('trust proxy', 1);
+// API responses must never be served from stale browser caches (especially on mobile Safari).
+app.set('etag', false);
+app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private'); res.set('Pragma', 'no-cache'); next(); });
 app.use(helmet({ contentSecurityPolicy: false }));
 const allowedOrigins = (process.env.ALLOWED_ORIGIN || '').split(',').map(x => x.trim()).filter(Boolean);
 app.use(cors({ origin: allowedOrigins.length ? allowedOrigins : false }));
