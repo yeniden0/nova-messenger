@@ -66,9 +66,14 @@ async function init() {
       sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       ciphertext TEXT NOT NULL,
+      sender_ciphertext TEXT,
+      delivered_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_ciphertext TEXT;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS messages_recipient_idx ON messages(recipient_id, created_at);
+    CREATE INDEX IF NOT EXISTS messages_sender_idx ON messages(sender_id, created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
   `);
 }
@@ -178,31 +183,73 @@ app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
   if (!q.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
   res.json(q.rows[0]);
 }));
+app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
+  const q = await db.query(
+    `SELECT peer.username AS "username", latest.created_at AS "createdAt",
+            CASE WHEN latest.sender_id=$1 THEN latest.sender_ciphertext ELSE latest.ciphertext END AS ciphertext,
+            CASE WHEN latest.sender_id=$1 THEN true ELSE false END AS mine,
+            COALESCE(unread.count,0)::int AS unread
+     FROM (
+       SELECT DISTINCT CASE WHEN sender_id=$1 THEN recipient_id ELSE sender_id END AS peer_id
+       FROM messages WHERE sender_id=$1 OR recipient_id=$1
+     ) peers
+     JOIN users peer ON peer.id=peers.peer_id
+     JOIN LATERAL (
+       SELECT id,sender_id,ciphertext,sender_ciphertext,created_at
+       FROM messages
+       WHERE (sender_id=$1 AND recipient_id=peers.peer_id) OR (sender_id=peers.peer_id AND recipient_id=$1)
+       ORDER BY created_at DESC LIMIT 1
+     ) latest ON true
+     LEFT JOIN LATERAL (
+       SELECT count(*) AS count FROM messages
+       WHERE sender_id=peers.peer_id AND recipient_id=$1 AND delivered_at IS NULL
+     ) unread ON true
+     ORDER BY latest.created_at DESC LIMIT 100`, [req.user.id]
+  );
+  res.json({ conversations: q.rows });
+}));
+app.get('/api/conversations/:username/messages', auth, asyncRoute(async (req, res) => {
+  const username = usernameSchema.parse(req.params.username).toLowerCase();
+  const peer = await db.query('SELECT id FROM users WHERE username=$1', [username]);
+  if (!peer.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+  const q = await db.query(
+    `SELECT m.id, CASE WHEN m.sender_id=$1 THEN m.sender_ciphertext ELSE m.ciphertext END AS ciphertext,
+            CASE WHEN m.sender_id=$1 THEN true ELSE false END AS mine,
+            CASE WHEN m.sender_id=$1 THEN $2 ELSE $3 END AS "from",
+            m.created_at AS "createdAt"
+     FROM messages m
+     WHERE (m.sender_id=$1 AND m.recipient_id=$4) OR (m.sender_id=$4 AND m.recipient_id=$1)
+     ORDER BY m.created_at DESC LIMIT 200`,
+    [req.user.id, req.user.username, username, peer.rows[0].id]
+  );
+  res.json({ messages: q.rows.reverse() });
+}));
 app.get('/api/messages/pending', auth, asyncRoute(async (req, res) => {
   const q = await db.query(
     `SELECT m.id,u.username AS sender,m.ciphertext,m.created_at AS "createdAt"
      FROM messages m JOIN users u ON u.id=m.sender_id
-     WHERE m.recipient_id=$1 ORDER BY m.created_at ASC LIMIT 200`, [req.user.id]
+     WHERE m.recipient_id=$1 AND m.delivered_at IS NULL
+     ORDER BY m.created_at ASC LIMIT 200`, [req.user.id]
   );
   res.json({ messages: q.rows });
 }));
 app.post('/api/messages', auth, asyncRoute(async (req, res) => {
-  const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(100000) }).parse(req.body);
+  const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(100000), senderCiphertext: z.string().min(20).max(100000).optional() }).parse(req.body);
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
   if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
   const id = randomUUID();
   const saved = await db.query(
-    'INSERT INTO messages(id,sender_id,recipient_id,ciphertext) VALUES($1,$2,$3,$4) RETURNING created_at',
-    [id, req.user.id, recipient.rows[0].id, data.ciphertext]
+    'INSERT INTO messages(id,sender_id,recipient_id,ciphertext,sender_ciphertext) VALUES($1,$2,$3,$4,$5) RETURNING created_at',
+    [id, req.user.id, recipient.rows[0].id, data.ciphertext, data.senderCiphertext || null]
   );
   const packet = { type: 'message', id, from: req.user.username, ciphertext: data.ciphertext, createdAt: saved.rows[0].created_at };
   const peer = sockets.get(recipient.rows[0].id);
   if (peer?.readyState === WebSocket.OPEN) { try { peer.send(JSON.stringify(packet)); } catch { /* Mesaj veritabanında bekler. */ } }
   res.status(201).json({ id, createdAt: saved.rows[0].created_at });
 }));
-app.delete('/api/messages/:id', auth, asyncRoute(async (req, res) => {
-  await db.query('DELETE FROM messages WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
+app.post('/api/messages/:id/ack', auth, asyncRoute(async (req, res) => {
+  await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
 }));
 
@@ -247,7 +294,7 @@ wss.on('connection', ws => {
     try {
       const message = JSON.parse(raw.toString());
       if (message.type === 'ack' && typeof message.id === 'string') {
-        await db.query('DELETE FROM messages WHERE id=$1 AND recipient_id=$2', [message.id, ws.userId]);
+        await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2', [message.id, ws.userId]);
       }
       if (message.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
     } catch { /* Geçersiz WS paketi yok sayılır. */ }
