@@ -1,124 +1,41 @@
 <!doctype html>
 <html lang="tr">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#111827"><title>NOVA Messenger</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#075e54"><title>NOVA — Mesajlaşma</title>
+<script src="https://cdn.jsdelivr.net/npm/libsodium-wrappers@0.7.15/dist/modules/libsodium-wrappers.js"></script>
 <style>
-:root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172033;background:#f3f5f9}
-*{box-sizing:border-box}body{margin:0}.wrap{max-width:760px;margin:auto;min-height:100vh;padding:24px 16px}
-header{display:flex;align-items:center;gap:12px;margin:12px 0 28px}.logo{width:44px;height:44px;border-radius:14px;background:#6378ff;color:white;display:grid;place-items:center;font-size:25px;font-weight:800}
-h1{font-size:25px;margin:0}small{color:#6b7280}.card{background:white;border:1px solid #e2e6ef;border-radius:20px;padding:22px;margin:14px 0;box-shadow:0 8px 28px #1b2b4a0a}
-label{display:block;font-size:13px;font-weight:700;margin:14px 0 6px}input,textarea{width:100%;padding:14px;border:1px solid #d6dbe6;border-radius:12px;font:inherit;background:#fff}
-button{border:0;border-radius:12px;padding:13px 17px;background:#5268ee;color:white;font:inherit;font-weight:700;cursor:pointer;margin-top:14px}button.secondary{background:#eef1ff;color:#3346ad}button:disabled{opacity:.5}
-.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1}.hidden{display:none!important}.notice{padding:12px;border-radius:12px;background:#f0f3ff;color:#3445a0;white-space:pre-wrap}.danger{background:#fff0f0;color:#a12c2c}
-#chatlog{height:45vh;overflow:auto;background:#f8f9fc;border-radius:14px;padding:12px}.bubble{background:white;border:1px solid #e2e6ef;padding:10px 13px;border-radius:14px;margin:8px 0;max-width:85%;overflow-wrap:anywhere}.mine{margin-left:auto;background:#edf0ff}
-a{color:#4058d8}footer{font-size:12px;color:#6b7280;text-align:center;margin:28px}
+:root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#172b2a;background:#e9edef}*{box-sizing:border-box}body{margin:0;min-height:100vh}.shell{max-width:1120px;margin:auto;min-height:100vh;background:#fff;display:flex;flex-direction:column;box-shadow:0 0 35px #0001}.top{height:72px;background:#075e54;color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 22px}.brand{font-size:25px;font-weight:850;letter-spacing:2px}.sub{font-size:12px;opacity:.8}.auth{width:min(430px,calc(100% - 32px));margin:8vh auto;padding:30px;border-radius:20px;background:#fff;box-shadow:0 12px 40px #102a2a16}.auth h1{margin:0 0 8px;font-size:26px}.muted{color:#71807e;font-size:14px;line-height:1.5}.tabs{display:flex;gap:5px;background:#f0f4f3;border-radius:12px;padding:4px;margin:22px 0}.tabs button{flex:1;background:transparent;color:#52615f;padding:10px 5px;margin:0}.tabs button.active{background:#fff;color:#075e54;box-shadow:0 1px 5px #0001}label{display:block;font-weight:650;font-size:13px;margin:15px 0 7px}input,textarea{width:100%;border:1px solid #d8e1df;border-radius:11px;padding:14px;font:inherit;outline:none;background:#fff}input:focus,textarea:focus{border-color:#128c7e;box-shadow:0 0 0 3px #128c7e18}button{border:0;border-radius:11px;padding:13px 17px;background:#128c7e;color:#fff;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.primary{width:100%;margin-top:20px}.notice{margin-top:14px;padding:12px;border-radius:10px;background:#e9f6f3;color:#075e54;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.notice.bad{background:#fff0f0;color:#a12c2c}.hidden{display:none!important}.layout{display:grid;grid-template-columns:330px 1fr;flex:1;min-height:calc(100vh - 72px)}.side{border-right:1px solid #e5ecea;display:flex;flex-direction:column}.profile{padding:18px;background:#f7faf9;display:flex;align-items:center;justify-content:space-between}.avatar{width:42px;height:42px;border-radius:50%;background:#d8f2ed;color:#087e72;display:grid;place-items:center;font-weight:800}.me{display:flex;align-items:center;gap:11px}.search{padding:13px}.search input{background:#f4f7f6;border:0}.contact{padding:18px;border-top:1px solid #edf1f0;cursor:pointer}.contact:hover{background:#f5faf8}.chat{display:flex;flex-direction:column;min-width:0;background:#efeae2}.chathead{padding:15px 20px;background:#f7faf9;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e5ecea}.chatlog{flex:1;min-height:300px;max-height:calc(100vh - 220px);overflow:auto;padding:22px;background-color:#efeae2;background-image:radial-gradient(#d5cec4 0.6px,transparent .6px);background-size:14px 14px}.bubble{max-width:min(75%,560px);width:max-content;padding:10px 13px;margin:8px 0;border-radius:12px;background:#fff;box-shadow:0 1px 1px #0001;overflow-wrap:anywhere;white-space:pre-wrap}.mine{margin-left:auto;background:#d9fdd3}.stamp{font-size:10px;color:#75817e;margin-top:5px;text-align:right}.composer{display:flex;gap:10px;padding:14px;background:#f7faf9}.composer textarea{resize:none;max-height:120px}.composer button{min-width:86px}.empty{flex:1;display:grid;place-items:center;text-align:center;padding:30px;color:#6b7775}.foot{padding:15px;text-align:center;color:#81908d;font-size:12px}@media(max-width:720px){.layout{grid-template-columns:1fr}.side{display:none}.chatlog{max-height:calc(100vh - 205px)}.auth{margin:5vh auto}.top{height:62px}.layout{min-height:calc(100vh - 62px)}}
 </style></head>
-<body><main class="wrap">
-<header><div class="logo">N</div><div><h1>NOVA Messenger</h1><small>Kullanıcı adıyla bağlan. Telefon ve e-posta yok.</small></div></header>
-<section id="auth">
-<div class="card"><h2>Hesap oluştur</h2><label>Kullanıcı adı</label><input id="regUser" autocomplete="username" minlength="3" maxlength="24" placeholder="ornek_kullanici"><label>Şifre (en az 12 karakter)</label><input id="regPass" type="password" autocomplete="new-password"><button id="register">Hesap oluştur</button><div id="recoveryBox" class="notice hidden"></div></div>
-<div class="card"><h2>Giriş yap</h2><label>Kullanıcı adı</label><input id="loginUser" autocomplete="username"><label>Şifre</label><input id="loginPass" type="password" autocomplete="current-password"><button id="login">Giriş yap</button></div>
-<div class="card"><h2>Kurtarma anahtarıyla şifre yenile</h2><label>Kullanıcı adı</label><input id="recoverUser"><label>Kurtarma anahtarı</label><input id="recoverKey"><label>Yeni şifre</label><input id="recoverPass" type="password"><button id="recover">Şifreyi yenile</button></div>
-<div id="authMsg" class="notice hidden"></div>
-</section>
-<section id="app" class="hidden">
-<div class="card"><div class="row"><div><b id="meName"></b><div><small id="myLink"></small></div></div><button class="secondary" id="copyLink">Bağlantıyı kopyala</button><button class="secondary" id="logout">Çıkış</button></div></div>
-<div class="card"><h2>Yeni sohbet</h2><label>Alıcının kullanıcı adı</label><input id="toUser" placeholder="kullaniciadi"><button class="secondary" id="startChat">Sohbeti aç</button></div>
-<div class="card"><h2 id="chatTitle">Sohbet seçilmedi</h2><div id="chatlog"></div><label>Mesaj</label><textarea id="message" rows="3" placeholder="Mesajını yaz..."></textarea><button id="send" disabled>Gönder</button><div class="notice" style="margin-top:12px">Bu dağıtım paketi hesap ve sunucu altyapısını içerir. Uçtan uca mesaj şifreleme istemcisi tamamlanıp güvenlik denetiminden geçmeden gerçek özel mesajlaşma için kullanıma açmayın.</div></div>
-</section>
-<footer>NOVA · Bağımsız mesajlaşma altyapısı</footer></main>
+<body><main class="shell"><header class="top"><div><div class="brand">NOVA</div><div class="sub">Bağımsız mesajlaşma</div></div><div id="topRight" class="sub">Telefon numarası yok · E-posta yok</div></header>
+<section id="auth" class="auth"><h1>Mesajlaşmaya başla</h1><div class="muted">Kullanıcı adınla bağlan. Telefon numarası veya e-posta gerekmez.</div><div class="tabs"><button id="tabLogin" class="active">Giriş yap</button><button id="tabRegister">Hesap oluştur</button><button id="tabRecover">Kurtarma</button></div>
+<div id="loginForm"><label>Kullanıcı adı</label><input id="loginUser" autocomplete="username" autocapitalize="none" placeholder="kullanici_adi"><label>Şifre</label><input id="loginPass" type="password" autocomplete="current-password" placeholder="Şifren"><button class="primary" id="loginBtn">Giriş yap</button><div class="muted" style="margin-top:12px">Bu tarayıcıda ilk kez giriş yapıyorsan kurtarma anahtarın gerekebilir.</div></div>
+<div id="registerForm" class="hidden"><label>Kullanıcı adı</label><input id="regUser" autocomplete="username" autocapitalize="none" maxlength="24" placeholder="3–24 karakter"><label>Şifre</label><input id="regPass" type="password" autocomplete="new-password" placeholder="En az 12 karakter"><button class="primary" id="registerBtn">Güvenli hesap oluştur</button></div>
+<div id="recoverForm" class="hidden"><label>Kullanıcı adı</label><input id="recUser" autocapitalize="none"><label>Kurtarma anahtarı</label><input id="recKey" autocomplete="off" autocapitalize="none" placeholder="Hesap oluştururken verilen anahtar"><label>Yeni şifre</label><input id="recPass" type="password" autocomplete="new-password" placeholder="En az 12 karakter"><button class="primary" id="recoverBtn">Hesabı kurtar ve şifreyi yenile</button></div><div id="msg" class="notice hidden"></div></section>
+<section id="app" class="layout hidden"><aside class="side"><div class="profile"><div class="me"><div class="avatar" id="avatar">N</div><div><b id="myName"></b><div class="muted">Çevrimiçi</div></div></div><button id="logout" style="background:#eaf2f0;color:#40504d">Çıkış</button></div><div class="search"><input id="findUser" placeholder="Kullanıcı adıyla sohbet bul"></div><div class="contact" id="newChat">＋ Yeni sohbet başlat</div><div class="foot">Mesaj içerikleri uçtan uca şifrelenir.</div></aside><section class="chat"><div class="chathead"><div><b id="chatTitle">NOVA</b><div class="muted" id="chatSub">Bir kullanıcı adıyla sohbet başlat</div></div><button id="shareLink" style="background:#e8f4f1;color:#087e72">Profil bağlantısı</button></div><div id="empty" class="empty"><div><div style="font-size:42px">✉</div><h2>Özel sohbetlerin burada</h2><p>Kullanıcı adını yazarak yeni bir sohbet başlat.</p></div></div><div id="chatlog" class="chatlog hidden"></div><div id="composer" class="composer hidden"><textarea id="draft" rows="1" placeholder="Mesaj yaz"></textarea><button id="send">Gönder</button></div></section></section><footer class="foot">NOVA · Mesajların içeriği yalnızca sohbet katılımcıları tarafından okunabilir.</footer></main>
 <script>
-const $=id=>document.getElementById(id);
-let token=localStorage.getItem("nova_token"),me=null,peer=null,ws=null,privateKey=null;
-const enc=new TextEncoder(),dec=new TextDecoder();
-const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
-const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-const rand=n=>crypto.getRandomValues(new Uint8Array(n));
-const toB64Url=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
-const fromB64Url=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")+"===".slice((s.length+3)%4)),c=>c.charCodeAt(0));
-const derive=async(secret,salt)=>{const base=await crypto.subtle.importKey("raw",enc.encode(secret),"PBKDF2",false,["deriveKey"]);return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:310000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);};
-const seal=async(secret,plain)=>{const salt=rand(16),iv=rand(12),key=await derive(secret,salt),cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,enc.encode(JSON.stringify(plain)));return JSON.stringify({salt:b64(salt),iv:b64(iv),data:b64(cipher)});};
-const openSeal=async(secret,blob)=>{const o=JSON.parse(blob),key=await derive(secret,unb64(o.salt));const p=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(o.iv)},key,unb64(o.data));return JSON.parse(dec.decode(p));};
-const api=async(path,body,method="POST")=>{const r=await fetch("/api"+path,{method,headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},...(body?{body:JSON.stringify(body)}:{})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"İstek başarısız");return d};
-const notice=(s,bad=false)=>{$("authMsg").textContent=s;$("authMsg").classList.remove("hidden");$("authMsg").classList.toggle("danger",bad)};
-function historyKey(){return "nova_history_"+me.username}
-function history(){try{return JSON.parse(localStorage.getItem(historyKey())||"{}")}catch{return {}}}
-function saveHistory(h){localStorage.setItem(historyKey(),JSON.stringify(h))}
-function addBubble(who,text,mine){const b=document.createElement("div");b.className="bubble"+(mine?" mine":"");b.textContent=who+": "+text;$("chatlog").append(b);$("chatlog").scrollTop=$("chatlog").scrollHeight;}
-async function renderHistory(){const h=history()[peer]||[];$("chatlog").innerHTML="";for(const m of h)addBubble(m.mine?"Sen":"@"+peer,m.text,m.mine);}
-async function encryptFor(publicJwk,text){
- const recipient=await crypto.subtle.importKey("jwk",publicJwk,{name:"RSA-OAEP",hash:"SHA-256"},false,["encrypt"]);
- const aes=await crypto.subtle.generateKey({name:"AES-GCM",length:256},true,["encrypt","decrypt"]),iv=rand(12);
- const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv},aes,enc.encode(text));
- const raw=await crypto.subtle.exportKey("raw",aes),wrapped=await crypto.subtle.encrypt({name:"RSA-OAEP"},recipient,raw);
- const selfPub=await crypto.subtle.exportKey("jwk",await crypto.subtle.importKey("jwk",me.publicKey,{name:"RSA-OAEP",hash:"SHA-256"},false,["encrypt"])).catch(()=>null);
- let selfWrap=null;
- if(selfPub){const own=await crypto.subtle.encrypt({name:"RSA-OAEP"},await crypto.subtle.importKey("jwk",selfPub,{name:"RSA-OAEP",hash:"SHA-256"},false,["encrypt"]),raw);selfWrap=b64(own);}
- return JSON.stringify({v:1,alg:"RSA-OAEP+AES-256-GCM",iv:b64(iv),cipher:b64(cipher),key:b64(wrapped),selfKey:selfWrap});
-}
-async function decryptEnvelope(blob){
- const decoded=decodeURIComponent(escape(atob(blob)));const o=JSON.parse(decoded);const raw=await crypto.subtle.decrypt({name:"RSA-OAEP"},privateKey,unb64(o.key));const aes=await crypto.subtle.importKey("raw",raw,{name:"AES-GCM"},false,["decrypt"]);const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(o.iv)},aes,unb64(o.cipher));return dec.decode(plain);
-}
-async function receivePacket(m){
- try{const text=await decryptEnvelope(m.ciphertext);const h=history();h[m.from]=h[m.from]||[];h[m.from].push({text,mine:false,at:m.createdAt});saveHistory(h);if(peer===m.from)addBubble("@"+m.from,text,false);if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"ack",id:m.id}));else await api("/messages/"+m.id,null,"DELETE");}
- catch(err){console.error("NOVA decrypt error",err);}
-}
-function connect(){
- if(ws)ws.close();
- ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?token="+encodeURIComponent(token));
- ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==="message")receivePacket(m);};
- api("/messages/pending",null,"GET").then(d=>d.messages.forEach(m=>receivePacket({id:m.id,from:m.sender,ciphertext:m.ciphertext,createdAt:m.created_at}))).catch(console.error);
-}
-async function enter(d,password){
- token=d.token;localStorage.setItem("nova_token",token);me=d.user;
- me.publicKey=typeof me.publicKey==="string"?JSON.parse(me.publicKey):me.publicKey;
- const vault=JSON.parse(d.user.passwordVault);
- const privateJwk=await openSeal(password,d.user.passwordVault);
- privateKey=await crypto.subtle.importKey("jwk",privateJwk,{name:"RSA-OAEP",hash:"SHA-256"},false,["decrypt"]);
- me.profileUrl=location.origin+"/u/"+me.username;
- $("auth").classList.add("hidden");$("app").classList.remove("hidden");
- $("meName").textContent="@"+me.username;$("myLink").textContent=me.profileUrl;connect();
-}
-async function makeKeys(){const kp=await crypto.subtle.generateKey({name:"RSA-OAEP",modulusLength:3072,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["encrypt","decrypt"]);return {pub:await crypto.subtle.exportKey("jwk",kp.publicKey),priv:await crypto.subtle.exportKey("jwk",kp.privateKey)}}
-$("register").onclick=async()=>{
- try{
-  const username=$("regUser").value.trim(),password=$("regPass").value;
-  if(password.length<12)throw Error("Şifre en az 12 karakter olmalı.");
-  const keys=await makeKeys(),recovery=toB64Url(rand(32));
-  const passwordVault=await seal(password,keys.priv),recoveryVault=await seal(recovery,keys.priv);
-  const d=await api("/register",{username,password,recoveryKey:recovery,publicKey:JSON.stringify(keys.pub),passwordVault,recoveryVault});
-  $("recoveryBox").textContent="KURTARMA ANAHTARIN (bir kez gösterilir):\n"+recovery+"\n\nBunu çevrimdışı, güvenli bir yerde sakla. Kaybedersen hesabın şifreleme anahtarını kurtaramazsın.";
-  $("recoveryBox").classList.remove("hidden");
-  await enter(d,password);
- }catch(e){notice(e.message,true)}
-};
-$("login").onclick=async()=>{try{const password=$("loginPass").value;const d=await api("/login",{username:$("loginUser").value.trim(),password});await enter(d,password)}catch(e){notice(e.message,true)}};
-$("recover").onclick=async()=>{
- try{
-  const username=$("recoverUser").value.trim(),recoveryKey=$("recoverKey").value.trim(),newPassword=$("recoverPass").value;
-  if(newPassword.length<12)throw Error("Yeni şifre en az 12 karakter olmalı.");
-  // Recovery endpoint validates the secret; vault is rewrapped client-side before the password is changed.
-  const lookup=await fetch("/api/recovery-vault/"+encodeURIComponent(username));
-  if(!lookup.ok)throw Error("Kurtarma bilgisi alınamadı.");
-  const v=await lookup.json(),privateJwk=await openSeal(recoveryKey,v.recoveryVault);
-  const newPasswordVault=await seal(newPassword,privateJwk);
-  const d=await api("/recover",{username,recoveryKey,newPassword,newPasswordVault});
-  await enter(d,newPassword);
- }catch(e){notice(e.message,true)}
-};
-$("logout").onclick=async()=>{try{await api("/logout",{})}catch{}localStorage.removeItem("nova_token");location.reload()};
-$("copyLink").onclick=async()=>{await navigator.clipboard.writeText(me.profileUrl);$("copyLink").textContent="Kopyalandı"};
-$("startChat").onclick=async()=>{try{peer=$("toUser").value.trim().toLowerCase();if(peer===me.username)throw Error("Kendinize sohbet başlatamazsınız.");await api("/users/"+encodeURIComponent(peer),null,"GET");$("chatTitle").textContent="@"+peer;await renderHistory();$("send").disabled=false}catch(e){alert(e.message)}};
-$("send").onclick=async()=>{
- try{
-  const text=$("message").value.trim();if(!peer||!text)return;
-  const recipient=await api("/users/"+encodeURIComponent(peer),null,"GET");
-  const envelope=await encryptFor(JSON.parse(recipient.public_key),text);
-  await api("/messages",{to:peer,ciphertext:btoa(unescape(encodeURIComponent(envelope)))});
-  const h=history();h[peer]=h[peer]||[];h[peer].push({text,mine:true,at:new Date().toISOString()});saveHistory(h);
-  addBubble("Sen",text,true);$("message").value="";
- }catch(e){alert(e.message)}
-};
-(async()=>{if(token){try{const d=await api("/me",null,"GET");me={...d,publicKey:JSON.parse(d.publicKey)};const p=prompt("Bu cihazdaki sohbet anahtarını açmak için şifreni gir:");if(p){const q=await api("/login",{username:me.username,password:p});await enter(q,p)}else throw Error("Giriş iptal edildi.")}catch{localStorage.removeItem("nova_token");token=null}}})();
+(()=>{'use strict';
+const $=id=>document.getElementById(id);let token='',me=null,privateKey=null,peer=null,ws=null,syncTimer=null;const sodium=window.sodium;
+const b64=b=>sodium.to_base64(b,sodium.base64_variants.URLSAFE_NO_PADDING),unb64=s=>sodium.from_base64(s,sodium.base64_variants.URLSAFE_NO_PADDING);
+const showMsg=(t,bad=false)=>{$('msg').textContent=t;$('msg').classList.remove('hidden','bad');if(bad)$('msg').classList.add('bad')};
+const api=async(path,body,method='POST',auth=true)=>{const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json',...(auth&&token?{Authorization:'Bearer '+token}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Sunucu isteği başarısız ('+r.status+')');return d};
+const setTab=name=>{['login','register','recover'].forEach(x=>{$(x+'Form').classList.toggle('hidden',x!==name);$('tab'+x[0].toUpperCase()+x.slice(1)).classList.toggle('active',x===name)});$('msg').classList.add('hidden')};
+const store=()=>{localStorage.setItem('nova_token',token);localStorage.setItem('nova_user',me.username);localStorage.setItem('nova_private_'+me.username,b64(privateKey))};
+const enter=(d,secret)=>{token=d.token;me=d.user;privateKey=secret;store();$('auth').classList.add('hidden');$('app').classList.remove('hidden');$('myName').textContent='@'+me.username;$('avatar').textContent=me.username[0].toUpperCase();$('topRight').textContent='@'+me.username;connect()};
+const makeVault=(priv,recovery)=>{const nonce=sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);return JSON.stringify({nonce:b64(nonce),cipher:b64(sodium.crypto_secretbox_easy(priv,nonce,recovery))})};
+const openVault=(vault,key)=>{const v=JSON.parse(vault);const clear=sodium.crypto_secretbox_open_easy(unb64(v.cipher),unb64(v.nonce),key);if(!clear)throw Error('Kurtarma anahtarı yanlış.');return clear};
+$('tabLogin').onclick=()=>setTab('login');$('tabRegister').onclick=()=>setTab('register');$('tabRecover').onclick=()=>setTab('recover');
+$('registerBtn').onclick=async()=>{try{await sodium.ready;const username=$('regUser').value.trim().toLowerCase(),password=$('regPass').value;if(!/^[a-z0-9_]{3,24}$/.test(username))throw Error('Kullanıcı adı 3–24 karakter; harf, rakam ve alt çizgi içermeli.');if(password.length<12)throw Error('Şifre en az 12 karakter olmalı.');const kp=sodium.crypto_box_keypair(),recovery=sodium.randombytes_buf(32),recoveryKey=b64(recovery),vault=makeVault(kp.privateKey,recovery);const d=await api('/register',{username,password,publicKey:b64(kp.publicKey),recoveryKey,recoveryVault:vault},'POST',false);alert('NOVA KURTARMA ANAHTARIN\n\n'+recoveryKey+'\n\nBu anahtarı şimdi güvenli bir yere kaydet.');enter(d,kp.privateKey)}catch(e){showMsg(e.message,true)}};
+$('loginBtn').onclick=async()=>{try{await sodium.ready;const username=$('loginUser').value.trim().toLowerCase(),password=$('loginPass').value;const d=await api('/login',{username,password},'POST',false);let secret=localStorage.getItem('nova_private_'+username);if(secret){enter(d,unb64(secret));return}const v=await api('/recovery-vault/'+encodeURIComponent(username),undefined,'GET',false);const key=prompt('Bu tarayıcıda şifreleme anahtarını açmak için kurtarma anahtarını gir:');if(!key)throw Error('Kurtarma işlemi iptal edildi.');secret=b64(openVault(v.recoveryVault,unb64(key.trim())));enter(d,unb64(secret))}catch(e){showMsg(e.message,true)}};
+$('recoverBtn').onclick=async()=>{try{await sodium.ready;const username=$('recUser').value.trim().toLowerCase(),recoveryKey=$('recKey').value.trim(),newPassword=$('recPass').value;if(newPassword.length<12)throw Error('Yeni şifre en az 12 karakter olmalı.');const v=await api('/recovery-vault/'+encodeURIComponent(username),undefined,'GET',false);const priv=openVault(v.recoveryVault,unb64(recoveryKey));const d=await api('/recover',{username,recoveryKey,newPassword},'POST',false);enter(d,priv);showMsg('Hesap kurtarıldı.')}catch(e){showMsg(e.message,true)}};
+const histKey=name=>'nova_history_'+me.username+'_'+name;const history=()=>{try{return JSON.parse(localStorage.getItem(histKey(peer))||'[]')}catch{return []}};const render=()=>{$('chatlog').innerHTML='';for(const m of history())bubble(m.text,m.mine,m.createdAt)};const bubble=(text,mine,at)=>{const d=document.createElement('div');d.className='bubble'+(mine?' mine':'');const t=document.createElement('div');t.textContent=text;const s=document.createElement('div');s.className='stamp';s.textContent=at?new Date(at).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}):'';d.append(t,s);$('chatlog').append(d);$('chatlog').scrollTop=$('chatlog').scrollHeight};
+const saveMessage=(name,item)=>{const k='nova_history_'+me.username+'_'+name;let list=[];try{list=JSON.parse(localStorage.getItem(k)||'[]')}catch{}if(!list.some(x=>x.id===item.id)){list.push(item);localStorage.setItem(k,JSON.stringify(list.slice(-2000)))}if(peer===name)render()};
+const receive=async p=>{try{const clear=sodium.crypto_box_seal_open(unb64(p.ciphertext),unb64(me.publicKey),privateKey);if(!clear)throw Error('Mesaj çözülemedi.');saveMessage(p.from,{id:p.id,text:sodium.to_string(clear),mine:false,createdAt:p.createdAt});if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'ack',id:p.id}));else await api('/messages/'+p.id,undefined,'DELETE')}catch(e){console.error('NOVA receive',e)}};
+const sync=async()=>{if(!token)return;try{const d=await api('/messages/pending',undefined,'GET');for(const m of d.messages||[])await receive({id:m.id,from:m.sender,ciphertext:m.ciphertext,createdAt:m.createdAt})}catch(e){console.warn(e)}};
+function connect(){if(ws)ws.close();ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws?token='+encodeURIComponent(token));ws.onmessage=e=>{try{const p=JSON.parse(e.data);if(p.type==='message')void receive(p)}catch{}};ws.onopen=()=>void sync();ws.onclose=()=>{if(token)setTimeout(()=>{if(token)connect()},3000)};if(syncTimer)clearInterval(syncTimer);syncTimer=setInterval(()=>void sync(),12000)};
+const openChat=async name=>{try{name=name.trim().replace(/^@/,'').toLowerCase();if(!name)throw Error('Kullanıcı adını yaz.');const u=await api('/users/'+encodeURIComponent(name),undefined,'GET');if(u.username===me.username)throw Error('Kendinle sohbet açamazsın.');peer=u.username;$('chatTitle').textContent='@'+peer;$('chatSub').textContent='Uçtan uca şifreli sohbet';$('empty').classList.add('hidden');$('chatlog').classList.remove('hidden');$('composer').classList.remove('hidden');render();await sync()}catch(e){showMsg(e.message,true)}};
+$('newChat').onclick=()=>{const n=prompt('Sohbet başlatmak istediğin kullanıcı adı:');if(n)void openChat(n)};$('findUser').addEventListener('keydown',e=>{if(e.key==='Enter')void openChat(e.target.value)});$('send').onclick=async()=>{try{const text=$('draft').value.trim();if(!text||!peer)return;const u=await api('/users/'+encodeURIComponent(peer),undefined,'GET');const encrypted=sodium.crypto_box_seal(sodium.from_string(text),unb64(u.publicKey));const d=await api('/messages',{to:peer,ciphertext:b64(encrypted)});saveMessage(peer,{id:d.id,text,mine:true,createdAt:d.createdAt});$('draft').value=''}catch(e){showMsg('Mesaj gönderilemedi: '+e.message,true)}};$('draft').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('send').click()}});
+$('shareLink').onclick=async()=>{const url=location.origin+'/u/'+encodeURIComponent(me.username);try{await navigator.clipboard.writeText(url);showMsg('Profil bağlantısı kopyalandı: '+url)}catch{showMsg(url)}};
+$('logout').onclick=async()=>{try{await api('/logout',{})}catch{}token='';me=null;privateKey=null;localStorage.removeItem('nova_token');location.reload()};
+(async()=>{try{await sodium.ready;const t=localStorage.getItem('nova_token'),u=localStorage.getItem('nova_user');if(t&&u){token=t;const d=await api('/me',undefined,'GET');const secret=localStorage.getItem('nova_private_'+u);if(secret)enter({token:t,user:d},unb64(secret));else{token='';localStorage.removeItem('nova_token')}}}catch(e){token='';localStorage.removeItem('nova_token');console.warn(e)}})();
+})();
 </script></body></html>
