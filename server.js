@@ -576,6 +576,19 @@ app.post('/api/media/encrypted', auth, asyncRoute(async (req, res) => {
   res.status(201).json({ id, byteSize: encryptedBytes.length });
 }));
 
+app.delete('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const attachmentId = z.string().uuid().parse(req.params.id);
+  const removed = await db.query(`
+    DELETE FROM encrypted_attachments a
+    WHERE a.id=$1 AND a.uploader_id=$2
+      AND NOT EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.attachment_id=a.id)
+    RETURNING a.id
+  `, [attachmentId, req.user.id]);
+  if (!removed.rowCount) return res.status(404).json({ error: 'Silinebilecek sahipsiz medya bulunamadı.' });
+  res.status(204).end();
+}));
+
 app.get('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
   if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
   const attachmentId = z.string().uuid().parse(req.params.id);
