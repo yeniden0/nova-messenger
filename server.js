@@ -567,7 +567,7 @@ app.post('/api/media/encrypted', mediaUploadLimiter, auth, asyncRoute(async (req
     mimeType: z.string().trim().min(3).max(120)
   }).parse(req.body);
   if (!data.mimeType.includes('/') || !/^[a-zA-Z0-9.+\/-]+$/.test(data.mimeType) ||
-      !/^(image|video|application|audio)\//i.test(data.mimeType)) {
+      !/^(image|video|application|audio|text)\//i.test(data.mimeType)) {
     return res.status(400).json({ error: 'Desteklenmeyen medya türü.' });
   }
   const encryptedBytes = Buffer.from(data.ciphertext, 'base64');
