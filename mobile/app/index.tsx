@@ -1227,7 +1227,70 @@ export default function Home() {
         </Pressable>
       </View>
 
-      {peer ? (
+      <View style={s.groupPanel}>
+        <Text style={s.small}>Gruplar</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.groupList}>
+          {groups.map(group => (
+            <Pressable key={group.id} style={s.groupChip} onPress={() => { void openGroup(group.id); }}>
+              <Text style={s.groupChipText}>{group.name}</Text>
+              <Text style={s.groupChipMeta}>{group.memberCount || ''} üye</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+        <TextInput
+          style={[s.input, { marginBottom: 8 }]}
+          placeholder="Yeni grup adı"
+          value={groupNameDraft}
+          onChangeText={setGroupNameDraft}
+        />
+        <TextInput
+          style={[s.input, { marginBottom: 8 }]}
+          placeholder="Üye kullanıcı adları (virgülle ayır)"
+          autoCapitalize="none"
+          value={groupMembersDraft}
+          onChangeText={setGroupMembersDraft}
+        />
+        <Pressable style={s.groupCreateButton} onPress={() => { void createGroup(); }}>
+          <Text style={s.buttonText}>Grup oluştur</Text>
+        </Pressable>
+      </View>
+
+      {activeGroup ? (
+        <>
+          <Text style={s.heading}>{activeGroup.name} · {activeGroup.members.length} üye</Text>
+          <ScrollView style={s.chat} contentContainerStyle={{ paddingBottom: 12 }}>
+            {messages.map(item => {
+              const media = parseMediaPayload(item.text);
+              const legacyMedia = !media && isLegacyMediaPayload(item.text);
+              return (
+                <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}>
+                  {!item.mine && item.sender ? <Text style={s.groupSender}>{item.sender}</Text> : null}
+                  {media
+                    ? <MediaBubble payload={media} token={token} />
+                    : legacyMedia
+                      ? <Text style={s.mediaHint}>Bu eski medya biçimi web istemcisinde açılabilir.</Text>
+                      : <Text style={s.messageText}>{item.text}</Text>}
+                </View>
+              );
+            })}
+          </ScrollView>
+          <View style={s.sendRow}>
+            <Pressable style={s.smallButton} onPress={pickAttachment}>
+              <Text style={s.buttonText}>＋</Text>
+            </Pressable>
+            <TextInput
+              style={[s.input, { flex: 1, marginBottom: 0 }]}
+              placeholder="Gruba mesaj yaz"
+              value={draft}
+              onChangeText={setDraft}
+              multiline
+            />
+            <Pressable style={s.smallButton} onPress={send}>
+              <Text style={s.buttonText}>Gönder</Text>
+            </Pressable>
+          </View>
+        </>
+      ) : peer ? (
         <>
           <Text style={s.heading}>@{peer.username}</Text>
           <ScrollView
