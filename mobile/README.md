@@ -17,9 +17,10 @@ This project targets Expo SDK 58 / React Native 0.88 / React 19.3. Native build 
 
 - Account identity private key and recovery key remain in SecureStore.
 - Device message keypair is generated per installation and the private key is stored in SecureStore.
-- New direct messages use per-device sealed-box envelopes. Legacy account-key messages remain readable.
+- Direct messages use per-device sealed-box envelopes. Legacy account-key messages remain readable.
+- Groups support per-device group-key distribution and per-device message envelopes; group membership/device changes require key rotation.
 - Password vault v2 uses libsodium Argon2id and secretbox. Existing web PBKDF2 v1 vaults require the account recovery key on a fresh native installation; web continues to read both formats.
 - Photos, videos and documents use the shared XChaCha20-Poly1305 v2 media format and per-device message envelopes. Older web AES-GCM v1 media is not readable in the native client.
-- Group device envelopes, group media, Double Ratchet and Signal Protocol are not implemented.
+- Group media, Double Ratchet and Signal Protocol are not implemented.
 
 Never commit `.env`, signing credentials, recovery keys, private keys, or production tokens.
