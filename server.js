@@ -92,17 +92,6 @@ async function init() {
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS message_key_version INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS message_key_created_at TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS devices_message_keys_active_idx ON devices(user_id,id) WHERE revoked_at IS NULL AND message_public_key IS NOT NULL;
-    CREATE TABLE IF NOT EXISTS message_device_envelopes (
-      message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-      recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      ciphertext TEXT NOT NULL,
-      delivered_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      PRIMARY KEY(message_id,device_id)
-    );
-    CREATE INDEX IF NOT EXISTS message_device_envelopes_device_idx ON message_device_envelopes(device_id,created_at);
-    ALTER TABLE message_device_envelopes ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
 
     CREATE UNIQUE INDEX IF NOT EXISTS devices_pairing_token_idx ON devices(pairing_token_hash) WHERE pairing_token_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS devices_user_active_idx ON devices(user_id,last_seen_at DESC) WHERE revoked_at IS NULL;
@@ -129,6 +118,18 @@ async function init() {
     CREATE INDEX IF NOT EXISTS messages_unread_idx ON messages(recipient_id, read_at) WHERE read_at IS NULL;
     CREATE INDEX IF NOT EXISTS messages_recipient_idx ON messages(recipient_id, created_at);
     CREATE INDEX IF NOT EXISTS messages_sender_idx ON messages(sender_id, created_at);
+    CREATE TABLE IF NOT EXISTS message_device_envelopes (
+      message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      delivered_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(message_id,device_id)
+    );
+    CREATE INDEX IF NOT EXISTS message_device_envelopes_device_idx ON message_device_envelopes(device_id,created_at);
+    ALTER TABLE message_device_envelopes ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+
     CREATE TABLE IF NOT EXISTS chat_groups (
       id UUID PRIMARY KEY,
       name TEXT NOT NULL CHECK (char_length(name) BETWEEN 2 AND 60),
