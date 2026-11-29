@@ -77,6 +77,21 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const pendingPairings=await api('/api/devices/pairing/pending',alice.token);
   assert.equal(pendingPairings.status,200);
   assert.equal(pendingPairings.body.requests.some(item=>item.id===pairedDeviceId),true,'account owner can see pending device pairing');
+  const cancelledDeviceId=randomUUID();
+  const cancelledStart=await api('/api/devices/pairing',alice.token,'POST',{
+    deviceId:cancelledDeviceId,deviceName:'Cancelled pairing device',devicePublicKey:randomBytes(48).toString('base64')
+  });
+  assert.equal(cancelledStart.status,201,'owner can create a second pending pairing');
+  const cancelled=await api(`/api/devices/pairing/${cancelledDeviceId}`,alice.token,'DELETE',{});
+  assert.equal(cancelled.status,200,'owner can cancel a pending pairing request');
+  const cancelledPending=await api('/api/devices/pairing/pending',alice.token);
+  assert.equal(cancelledPending.body.requests.some(item=>item.id===cancelledDeviceId),false,'cancelled request disappears from pending list');
+  const cancelledComplete=await fetch(`${base}/api/devices/pairing/${cancelledDeviceId}/complete`,{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({pairingToken:cancelledStart.body.pairingToken})
+  });
+  assert.equal(cancelledComplete.status,404,'cancelled pairing token cannot create a session');
+
   const pairingApproval=await api(`/api/devices/pairing/${pairedDeviceId}/approve`,alice.token,'POST',{
     envelope:randomBytes(64).toString('base64')
   });
