@@ -219,80 +219,157 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   assert.equal(created.status, 201);
   const groupId = created.body.id;
 
-  const forgedEnvelopes = [alice, bob].map(user => ({
-    username: user.username, ciphertext: randomBytes(32).toString('base64')
+  const legacyGroupSend = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', { envelopes: [] });
+  assert.equal(legacyGroupSend.status, 426, 'legacy per-user group send is blocked for enrolled device groups');
+  const legacyGroupHistory = await api(`/api/groups/${groupId}/messages`, alice.token);
+  assert.equal(legacyGroupHistory.status, 426, 'legacy per-user group history is blocked for enrolled device groups');
+
+  const rosterResponse = await api(`/api/groups/${groupId}/devices`, alice.token);
+  assert.equal(rosterResponse.status, 200);
+  let roster = rosterResponse.body.devices;
+  const deviceEnvelopes = () => roster.map(device => ({
+    deviceId: device.deviceId,
+    ciphertext: randomBytes(64).toString('base64')
   }));
-  const outsiderPost = await api(`/api/groups/${groupId}/messages`, outsider.token, 'POST', {
-    envelopes: forgedEnvelopes
+
+  const outsiderPost = await api(`/api/groups/${groupId}/device-messages`, outsider.token, 'POST', {
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(outsiderPost.status, 403, 'non-member must not post to a group');
+  assert.equal(outsiderPost.status, 403, 'non-member cannot post device group messages');
+  const outsiderRead = await api(`/api/groups/${groupId}/device-messages`, outsider.token);
+  assert.equal(outsiderRead.status, 404, 'non-member cannot read device group history');
 
-  const outsiderRead = await api(`/api/groups/${groupId}/messages`, outsider.token);
-  assert.equal(outsiderRead.status, 404, 'non-member must not read group history');
-
-  const blockedBeforeRotation = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
-    envelopes: forgedEnvelopes
+  const blockedBeforeRotation = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(blockedBeforeRotation.status, 409, 'group messages must be blocked until the first epoch key is distributed');
+  assert.equal(blockedBeforeRotation.status, 409, 'group messages are blocked until all device keys are distributed');
 
-  const initialRotation = await api(`/api/groups/${groupId}/keys`, alice.token, 'POST', {
-    epoch: 1,
-    envelopes: [alice, bob].map(user => ({username:user.username,ciphertext:randomBytes(64).toString('base64')}))
+  const initialState = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(initialState.body.rotationRequired, true);
+  const initialRotation = await api(`/api/groups/${groupId}/device-keys`, alice.token, 'POST', {
+    epoch: initialState.body.keyEpoch + 1,
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(initialRotation.status, 200, 'admin can distribute a complete first epoch envelope set');
+  assert.equal(initialRotation.status, 200, 'admin can distribute a first key envelope to every active device');
+  const initialStateAfterRotation = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(initialStateAfterRotation.body.rotationRequired, false);
+  assert.equal(typeof initialStateAfterRotation.body.ciphertext, 'string', 'current device receives its own group key envelope');
 
-  const duplicate = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
-    envelopes: [...forgedEnvelopes, forgedEnvelopes[0]]
+  // Adding a new device to an existing group must invalidate the current group epoch.
+  const addedDeviceId = randomUUID();
+  const addedDeviceLogin = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: {'content-type':'application/json'},
+    body: JSON.stringify({
+      username: alice.username,
+      password: alice.password,
+      deviceId: addedDeviceId,
+      deviceName: 'New Alice group device'
+    })
   });
-  assert.equal(duplicate.status, 400, 'duplicate recipient envelopes must be rejected');
-
-  const validSend = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
-    envelopes: forgedEnvelopes
+  assert.equal(addedDeviceLogin.status, 200, 'account can add a new device after group creation');
+  const addedDeviceSession = await addedDeviceLogin.json();
+  const addedDeviceKey = randomBytes(32).toString('base64url');
+  const addedDeviceEnroll = await api('/api/devices/me/message-key', addedDeviceSession.token, 'PUT', { publicKey: addedDeviceKey });
+  assert.equal(addedDeviceEnroll.status, 200, 'new device can enroll its own message key');
+  const stateAfterDeviceAdd = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(stateAfterDeviceAdd.body.rotationRequired, true, 'new device enrollment invalidates the group key epoch');
+  const blockedAfterDeviceAdd = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(validSend.status, 201, 'current member with one envelope per member may send');
+  assert.equal(blockedAfterDeviceAdd.status, 409, 'group sending is blocked until the new device receives a group key');
+  roster = (await api(`/api/groups/${groupId}/devices`, alice.token)).body.devices;
+  const rotationAfterDeviceAdd = await api(`/api/groups/${groupId}/device-keys`, alice.token, 'POST', {
+    epoch: stateAfterDeviceAdd.body.keyEpoch + 1,
+    envelopes: deviceEnvelopes()
+  });
+  assert.equal(rotationAfterDeviceAdd.status, 200, 'admin distributes a fresh group key to the expanded device roster');
+  const addedDeviceCurrentKey = await api(`/api/groups/${groupId}/device-keys/current`, addedDeviceSession.token);
+  assert.equal(addedDeviceCurrentKey.status, 200, 'new device receives its own group key envelope');
+  assert.equal(typeof addedDeviceCurrentKey.body.ciphertext, 'string');
 
-  const bobRead = await api(`/api/groups/${groupId}/read`, bob.token, 'POST', {});
-  assert.equal(bobRead.status, 200, 'group member can mark received group messages as read');
-  assert.equal(bobRead.body.readCount, 1, 'read receipt updates the sender message envelope');
+  // Revoking a device must erase its envelopes and force another group-key rotation.
+  const revokeAddedDevice = await api(`/api/devices/${addedDeviceId}`, alice.token, 'DELETE', {});
+  assert.equal(revokeAddedDevice.status, 200, 'account can revoke the newly added device');
+  const revokedAddedDeviceSession = await api('/api/me', addedDeviceSession.token);
+  assert.equal(revokedAddedDeviceSession.status, 401, 'revoked device session is no longer accepted');
+  const stateAfterDeviceRevoke = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(stateAfterDeviceRevoke.body.rotationRequired, true, 'device revocation invalidates the group key epoch');
+  roster = (await api(`/api/groups/${groupId}/devices`, alice.token)).body.devices;
+  assert.equal(roster.some(device => device.deviceId === addedDeviceId), false, 'revoked device is excluded from the active group roster');
+  const rotationAfterDeviceRevoke = await api(`/api/groups/${groupId}/device-keys`, alice.token, 'POST', {
+    epoch: stateAfterDeviceRevoke.body.keyEpoch + 1,
+    envelopes: deviceEnvelopes()
+  });
+  assert.equal(rotationAfterDeviceRevoke.status, 200, 'admin rotates the group key after device revocation');
 
-  const repeatedRead = await api(`/api/groups/${groupId}/read`, bob.token, 'POST', {});
-  assert.equal(repeatedRead.status, 200);
-  assert.equal(repeatedRead.body.readCount, 0, 'repeated read does not emit duplicate receipts');
+
+  const duplicate = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
+    envelopes: [...deviceEnvelopes(), deviceEnvelopes()[0]]
+  });
+  assert.equal(duplicate.status, 400, 'duplicate device envelopes are rejected');
+
+  const validSend = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
+    envelopes: deviceEnvelopes()
+  });
+  assert.equal(validSend.status, 201, 'member sends one sealed group message envelope per active device');
+  const bobDeviceHistory = await api(`/api/groups/${groupId}/device-messages`, bob.token);
+  assert.equal(bobDeviceHistory.status, 200);
+  assert.equal(bobDeviceHistory.body.messages.some(message => message.id === validSend.body.id && message.deviceEnvelope), true, 'recipient device history returns its own encrypted group envelope');
+
+  const bobRead = await api(`/api/groups/${groupId}/device-read`, bob.token, 'POST', {});
+  assert.equal(bobRead.status, 200, 'member can mark its own device group messages as read');
+  assert.equal(bobRead.body.readCount, 1, 'device read receipt updates the sender message envelope');
+  const repeatedRead = await api(`/api/groups/${groupId}/device-read`, bob.token, 'POST', {});
+  assert.equal(repeatedRead.body.readCount, 0, 'repeated device read does not duplicate receipts');
 
   const lastAdminDemotion = await api(
     `/api/groups/${groupId}/members/${alice.username}`, alice.token, 'PATCH', { role: 'member' }
   );
   assert.equal(lastAdminDemotion.status, 400, 'last admin must not demote themselves');
 
-  const bobSend = await api(`/api/groups/${groupId}/messages`, bob.token, 'POST', {
-    envelopes: [...forgedEnvelopes]
+  const bobSend = await api(`/api/groups/${groupId}/device-messages`, bob.token, 'POST', {
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(bobSend.status, 201, 'ordinary current member may send');
+  assert.equal(bobSend.status, 201, 'ordinary current member may send a device-enveloped group message');
 
-  const addMember = await api(`/api/groups/${groupId}/members`, alice.token, 'POST', {username: outsider.username});
+  const addMember = await api(`/api/groups/${groupId}/members`, alice.token, 'POST', { username: outsider.username });
   assert.equal(addMember.status, 201, 'admin can add a member');
-  const blockedAfterMembershipChange = await api(`/api/groups/${groupId}/messages`, bob.token, 'POST', {
-    envelopes: [...forgedEnvelopes, {username:outsider.username,ciphertext:randomBytes(64).toString('base64')}]
+  const blockedAfterMembershipChange = await api(`/api/groups/${groupId}/device-messages`, bob.token, 'POST', {
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(blockedAfterMembershipChange.status, 409, 'membership changes must require a fresh epoch before messages');
+  assert.equal(blockedAfterMembershipChange.status, 409, 'membership change requires a new key and complete device roster');
 
-  const newEpoch = await api(`/api/groups/${groupId}/keys`, alice.token, 'POST', {
-    epoch: 3,
-    envelopes: [alice, bob, outsider].map(user => ({username:user.username,ciphertext:randomBytes(64).toString('base64')}))
+  const outsiderKey = randomBytes(32).toString('base64url');
+  const outsiderEnroll = await api('/api/devices/me/message-key', outsider.token, 'PUT', { publicKey: outsiderKey });
+  assert.equal(outsiderEnroll.status, 200, 'new group member enrolls a device message key');
+  const updatedRoster = await api(`/api/groups/${groupId}/devices`, alice.token);
+  roster = updatedRoster.body.devices;
+  const stateAfterAdd = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(stateAfterAdd.body.rotationRequired, true);
+  const newEpoch = stateAfterAdd.body.keyEpoch + 1;
+  const rotatedAfterAdd = await api(`/api/groups/${groupId}/device-keys`, alice.token, 'POST', {
+    epoch: newEpoch,
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(newEpoch.status, 200, 'admin can rotate keys for the updated roster');
+  assert.equal(rotatedAfterAdd.status, 200, 'admin rotates group key for all devices after adding a member');
+  const outsiderHistoryAfterJoin = await api(`/api/groups/${groupId}/device-messages`, outsider.token);
+  assert.equal(outsiderHistoryAfterJoin.body.messages.length, 0, 'new member device does not receive messages from before joining');
 
-  const newcomerOldKey = await api(`/api/groups/${groupId}/keys/1`, outsider.token);
-  assert.equal(newcomerOldKey.status, 404, 'new members must not receive historical epoch keys');
+  const newcomerOldKey = await api(`/api/groups/${groupId}/device-keys/1`, outsider.token);
+  assert.equal(newcomerOldKey.status, 404, 'new member device cannot retrieve historical group epoch keys');
 
   const leave = await api(`/api/groups/${groupId}/members/${outsider.username}`, outsider.token, 'DELETE');
   assert.equal(leave.status, 200, 'member can leave the group');
-  const departedKey = await api(`/api/groups/${groupId}/keys/3`, outsider.token);
-  assert.equal(departedKey.status, 404, 'departed members cannot retrieve epoch keys from the server');
+  const departedKey = await api(`/api/groups/${groupId}/device-keys/${newEpoch}`, outsider.token);
+  assert.equal(departedKey.status, 404, 'departed member cannot retrieve group epoch keys');
 
-  const postRemovalRotation = await api(`/api/groups/${groupId}/keys`, alice.token, 'POST', {
-    epoch: 5,
-    envelopes: [alice, bob].map(user => ({username:user.username,ciphertext:randomBytes(64).toString('base64')}))
+  const stateAfterRemoval = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(stateAfterRemoval.body.rotationRequired, true);
+  roster = (await api(`/api/groups/${groupId}/devices`, alice.token)).body.devices;
+  const postRemovalRotation = await api(`/api/groups/${groupId}/device-keys`, alice.token, 'POST', {
+    epoch: stateAfterRemoval.body.keyEpoch + 1,
+    envelopes: deviceEnvelopes()
   });
-  assert.equal(postRemovalRotation.status, 200, 'admin can rotate keys after member departure');
+  assert.equal(postRemovalRotation.status, 200, 'admin rotates group keys after member departure');
 });

@@ -22,11 +22,36 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const sockets = new Map();
 const sendToUser = (userId, packet) => { const devices=sockets.get(userId); if(!devices)return; const raw=JSON.stringify(packet); for(const ws of devices.values())if(ws.readyState===WebSocket.OPEN){try{ws.send(raw)}catch{}} };
+const sendToDevice = (userId, deviceId, packet) => { const ws=sockets.get(userId)?.get(deviceId); if(ws?.readyState===WebSocket.OPEN){try{ws.send(JSON.stringify(packet))}catch{}} };
 const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
 const passwordSchema = z.string().min(12).max(200);
 const publicKeySchema = z.string().min(40).max(5000);
 const encryptedVaultSchema = z.string().min(40).max(10000);
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+async function groupHasEnrolledDevices(queryable, groupId) {
+  const result = await queryable.query(`SELECT EXISTS(
+    SELECT 1 FROM group_members gm JOIN devices d ON d.user_id=gm.user_id
+    WHERE gm.group_id=$1 AND d.revoked_at IS NULL AND d.pairing_token_hash IS NULL
+      AND d.message_public_key IS NOT NULL
+  ) AS enrolled`, [groupId]);
+  return result.rows[0].enrolled;
+}
+
+async function loadGroupDeviceRoster(queryable, groupId) {
+  const result = await queryable.query(`
+    SELECT gm.user_id AS "userId",u.username,d.id AS "deviceId",
+           d.message_public_key AS "publicKey"
+    FROM group_members gm
+    JOIN users u ON u.id=gm.user_id
+    LEFT JOIN devices d ON d.user_id=gm.user_id
+      AND d.revoked_at IS NULL AND d.pairing_token_hash IS NULL
+    WHERE gm.group_id=$1
+    ORDER BY u.username,d.created_at
+  `, [groupId]);
+  return result.rows;
+}
+
 
 app.set('trust proxy', 1);
 // API responses must never be served from stale browser caches (especially on mobile Safari).
@@ -44,6 +69,7 @@ const registerLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 5, standardHea
 const recoveryLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla kurtarma denemesi. Lütfen biraz bekleyip tekrar deneyin.' } });
 const pairingCreateLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla cihaz eşleştirme isteği. Daha sonra tekrar deneyin.' } });
 const pairingCompleteLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 15, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla eşleştirme kodu denemesi. Daha sonra tekrar deneyin.' } });
+const mediaUploadLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla medya yükleme isteği. Daha sonra tekrar deneyin.' } });
 app.get('/', (req, res) => {
 
   res.sendFile('index.html', {
@@ -63,11 +89,18 @@ async function init() {
       recovery_hash TEXT,
       recovery_vault TEXT,
       password_vault TEXT,
+      recovery_failed_attempts INTEGER NOT NULL DEFAULT 0,
+      recovery_locked_until TIMESTAMPTZ,
+      last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hash TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_vault TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS password_vault TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_failed_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_locked_until TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now();
+    CREATE INDEX IF NOT EXISTS users_last_activity_idx ON users(last_activity_at);
     CREATE TABLE IF NOT EXISTS devices (
       id UUID PRIMARY KEY,
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -128,6 +161,21 @@ async function init() {
       PRIMARY KEY(message_id,device_id)
     );
     CREATE INDEX IF NOT EXISTS message_device_envelopes_device_idx ON message_device_envelopes(device_id,created_at);
+    CREATE TABLE IF NOT EXISTS encrypted_attachments (
+      id UUID PRIMARY KEY,
+      uploader_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext BYTEA NOT NULL,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL CHECK (byte_size > 0 AND byte_size <= 7340048),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS message_attachments (
+      message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      attachment_id UUID NOT NULL REFERENCES encrypted_attachments(id) ON DELETE CASCADE,
+      PRIMARY KEY(message_id,attachment_id)
+    );
+    CREATE INDEX IF NOT EXISTS message_attachments_attachment_idx ON message_attachments(attachment_id);
+
     ALTER TABLE message_device_envelopes ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
 
     CREATE TABLE IF NOT EXISTS chat_groups (
@@ -170,6 +218,26 @@ async function init() {
       read_at TIMESTAMPTZ,
       PRIMARY KEY(message_id,recipient_id)
     );
+    CREATE TABLE IF NOT EXISTS group_device_key_envelopes (
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      epoch INTEGER NOT NULL CHECK (epoch > 0),
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(group_id,epoch,device_id)
+    );
+    CREATE TABLE IF NOT EXISTS group_device_message_envelopes (
+      message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      delivered_at TIMESTAMPTZ,
+      read_at TIMESTAMPTZ,
+      PRIMARY KEY(message_id,device_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_device_key_recipient_idx ON group_device_key_envelopes(group_id,recipient_user_id,epoch);
+    CREATE INDEX IF NOT EXISTS group_device_message_recipient_idx ON group_device_message_envelopes(recipient_user_id,device_id,message_id);
     CREATE INDEX IF NOT EXISTS group_members_user_idx ON group_members(user_id,group_id);
     CREATE INDEX IF NOT EXISTS group_messages_group_idx ON group_messages(group_id,created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
@@ -189,6 +257,8 @@ async function auth(req, res, next) {
     req.token = token;
     const device=await db.query('SELECT device_id FROM sessions WHERE token_hash=$1',[hash(token)]);
     req.deviceId=device.rows[0]?.device_id||null;
+    // Track real account activity without writing on every polling request.
+    await db.query("UPDATE users SET last_activity_at=now() WHERE id=$1 AND last_activity_at < now()-interval '5 minutes'", [req.user.id]);
     next();
   } catch (error) { next(error); }
 }
@@ -237,18 +307,79 @@ app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
   if (!q.rowCount || !(await argon2.verify(q.rows[0].password_hash, data.password))) {
     return res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
   }
-  const user = q.rows[0];
-  const token = newToken();
-  await db.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,last_seen_at=now(),revoked_at=NULL WHERE devices.user_id=EXCLUDED.user_id',[data.deviceId,user.id,data.deviceName,user.public_key]);
-  await db.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id,data.deviceId]);
+  const user = q.rows[0], token = newToken(), client = await db.connect();
+  await db.query('UPDATE users SET last_activity_at=now() WHERE id=$1', [user.id]);
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
+    if (existing.rowCount && existing.rows[0].user_id !== user.id) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Bu cihaz kimliği başka bir hesaba bağlı.' });
+    }
+    if (existing.rowCount && existing.rows[0].revoked_at) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Bu cihaz iptal edilmiş. Yeni bir cihaz kaydı oluşturmanız gerekiyor.' });
+    }
+    if (existing.rowCount) {
+      await client.query('UPDATE devices SET name=$1,last_seen_at=now() WHERE id=$2 AND user_id=$3', [data.deviceName,data.deviceId,user.id]);
+    } else {
+      await client.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4)', [data.deviceId,user.id,data.deviceName,user.public_key]);
+    }
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id,data.deviceId]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, passwordVault: user.password_vault });
 }));
 
-app.get('/api/recovery-vault/:username', recoveryLimiter, asyncRoute(async (req, res) => {
-  const username = usernameSchema.parse(req.params.username).toLowerCase();
-  const q = await db.query('SELECT recovery_vault FROM users WHERE username=$1', [username]);
-  if (!q.rowCount || !q.rows[0].recovery_vault) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
-  res.json({ recoveryVault: q.rows[0].recovery_vault });
+async function verifyRecoveryKeyInTransaction(client, username, recoveryKey) {
+  const result = await client.query(
+    'SELECT id,username,public_key,recovery_hash,recovery_vault,recovery_failed_attempts,recovery_locked_until FROM users WHERE username=$1 FOR UPDATE',
+    [username.toLowerCase()]
+  );
+  if (!result.rowCount || !result.rows[0].recovery_hash) return { status: 404 };
+  const user = result.rows[0];
+  const lockedUntil = user.recovery_locked_until ? new Date(user.recovery_locked_until) : null;
+  if (lockedUntil && lockedUntil.getTime() > Date.now()) {
+    return { status: 429, retryAfter: Math.max(1, Math.ceil((lockedUntil.getTime() - Date.now()) / 1000)) };
+  }
+  const valid = await argon2.verify(user.recovery_hash, recoveryKey);
+  if (!valid) {
+    const attempts = Number(user.recovery_failed_attempts || 0) + 1;
+    if (attempts >= 3) {
+      await client.query(
+        "UPDATE users SET recovery_failed_attempts=0,recovery_locked_until=now()+interval '1 hour' WHERE id=$1",
+        [user.id]
+      );
+      return { status: 429, retryAfter: 3600, locked: true };
+    }
+    await client.query('UPDATE users SET recovery_failed_attempts=$1 WHERE id=$2', [attempts, user.id]);
+    return { status: 401, remaining: 3 - attempts };
+  }
+  await client.query(
+    'UPDATE users SET recovery_failed_attempts=0,recovery_locked_until=NULL WHERE id=$1',
+    [user.id]
+  );
+  return { status: 200, user };
+}
+
+app.post('/api/recovery/verify', recoveryLimiter, asyncRoute(async (req, res) => {
+  const data = z.object({ username: usernameSchema, recoveryKey: z.string().min(35).max(100) }).parse(req.body);
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const checked = await verifyRecoveryKeyInTransaction(client, data.username, data.recoveryKey);
+    await client.query('COMMIT');
+    if (checked.status === 404) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
+    if (checked.status === 401) return res.status(401).json({ error: 'Güvenlik anahtarı yanlış.', attemptsRemaining: checked.remaining });
+    if (checked.status === 429) return res.status(429).json({ error: 'Güvenlik anahtarı üç kez yanlış girildi. Bir saat sonra tekrar deneyin.', retryAfter: checked.retryAfter });
+    res.json({ recoveryVault: checked.user.recovery_vault });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }));
 
 app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
@@ -256,25 +387,95 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     username: usernameSchema,
     recoveryKey: z.string().min(35).max(100),
     newPassword: passwordSchema,
-    passwordVault: encryptedVaultSchema
+    passwordVault: encryptedVaultSchema,
+    deviceId: z.string().uuid(),
+    deviceName: z.string().trim().min(1).max(80).default('NOVA cihazı')
   }).parse(req.body);
-  const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
-  if (!q.rowCount || !q.rows[0].recovery_hash || !(await argon2.verify(q.rows[0].recovery_hash, data.recoveryKey))) {
-    return res.status(401).json({ error: 'Kurtarma anahtarı doğrulanamadı.' });
-  }
-  const user = q.rows[0];
   const passwordHash = await argon2.hash(data.newPassword, { type: argon2.argon2id });
   const token = newToken();
   const client = await db.connect();
+  let revokedIds = [];
+  let recoveredUser = null;
   try {
     await client.query('BEGIN');
-    await client.query('UPDATE users SET password_hash=$1,password_vault=$2 WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
+    const checked = await verifyRecoveryKeyInTransaction(client, data.username, data.recoveryKey);
+    if (checked.status !== 200) {
+      await client.query('COMMIT');
+      if (checked.status === 404) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
+      if (checked.status === 401) return res.status(401).json({ error: 'Güvenlik anahtarı yanlış.', attemptsRemaining: checked.remaining });
+      return res.status(429).json({ error: 'Güvenlik anahtarı üç kez yanlış girildi. Bir saat sonra tekrar deneyin.', retryAfter: checked.retryAfter });
+    }
+    const user = checked.user;
+    recoveredUser = user;
+    const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
+    if (existing.rowCount && existing.rows[0].user_id !== user.id) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Bu cihaz kimliği başka bir hesaba bağlı.' });
+    }
+    if (existing.rowCount && existing.rows[0].revoked_at) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Bu cihaz iptal edilmiş. Kurtarma için yeni bir cihaz kaydı oluşturun.' });
+    }
+    const revokedDevices = await client.query(
+      'UPDATE devices SET revoked_at=now() WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL RETURNING id',
+      [user.id, data.deviceId]
+    );
+    revokedIds = revokedDevices.rows.map(row => row.id);
+    if (revokedIds.length) {
+      await client.query('DELETE FROM message_device_envelopes WHERE device_id=ANY($1::uuid[])', [revokedIds]);
+      await client.query('DELETE FROM group_device_key_envelopes WHERE device_id=ANY($1::uuid[])', [revokedIds]);
+      await client.query('DELETE FROM group_device_message_envelopes WHERE device_id=ANY($1::uuid[])', [revokedIds]);
+    }
+    await client.query(`UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE
+      WHERE EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=chat_groups.id AND gm.user_id=$1)`, [user.id]);
+    await client.query('UPDATE users SET password_hash=$1,password_vault=$2,last_activity_at=now() WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
     await client.query('DELETE FROM sessions WHERE user_id=$1', [user.id]);
-    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), user.id]);
+    if (existing.rowCount) {
+      await client.query('UPDATE devices SET name=$1,last_seen_at=now() WHERE id=$2 AND user_id=$3', [data.deviceName,data.deviceId,user.id]);
+    } else {
+      await client.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4)', [data.deviceId,user.id,data.deviceName,user.public_key]);
+    }
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id, data.deviceId]);
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
-  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault, passwordVault: data.passwordVault });
+  const userSockets = sockets.get(recoveredUser.id);
+  for (const deviceId of revokedIds) {
+    const oldSocket = userSockets?.get(deviceId);
+    if (oldSocket) oldSocket.close(4001, 'Account recovered');
+    userSockets?.delete(deviceId);
+  }
+  res.json({ token, user: { id: recoveredUser.id, username: recoveredUser.username, publicKey: recoveredUser.public_key }, recoveryVault: recoveredUser.recovery_vault, passwordVault: data.passwordVault });
+}));
+
+app.post('/api/password/change', auth, recoveryLimiter, asyncRoute(async (req, res) => {
+  const data = z.object({
+    recoveryKey: z.string().min(35).max(100),
+    newPassword: passwordSchema,
+    passwordVault: encryptedVaultSchema
+  }).parse(req.body);
+  const passwordHash = await argon2.hash(data.newPassword, { type: argon2.argon2id });
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const checked = await verifyRecoveryKeyInTransaction(client, req.user.username, data.recoveryKey);
+    if (checked.status !== 200) {
+      await client.query('COMMIT');
+      if (checked.status === 404) return res.status(404).json({ error: 'Hesap bulunamadı.' });
+      if (checked.status === 401) return res.status(401).json({ error: 'Güvenlik anahtarı yanlış.', attemptsRemaining: checked.remaining });
+      return res.status(429).json({ error: 'Güvenlik anahtarı üç kez yanlış girildi. Bir saat sonra tekrar deneyin.', retryAfter: checked.retryAfter });
+    }
+    await client.query(
+      'UPDATE users SET password_hash=$1,password_vault=$2,last_activity_at=now() WHERE id=$3',
+      [passwordHash, data.passwordVault, req.user.id]
+    );
+    await client.query('DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2', [req.user.id, hash(req.token)]);
+    await client.query('COMMIT');
+    res.json({ ok: true, message: 'Parola güncellendi. Güvenlik anahtarınız değişmedi.' });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }));
 
 // Device pairing: the server relays only a sealed-box envelope; it never receives a plaintext account key.
@@ -340,6 +541,10 @@ app.delete('/api/devices/:id',auth,asyncRoute(async(req,res)=>{
   if(!removed.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Aktif cihaz bulunamadı.'});}
   await client.query('DELETE FROM sessions WHERE device_id=$1',[req.params.id]);
   await client.query('DELETE FROM message_device_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query('DELETE FROM group_device_key_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query('DELETE FROM group_device_message_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query(`UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE
+    WHERE EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=chat_groups.id AND gm.user_id=$1)`,[req.user.id]);
   await client.query('COMMIT');
   const socketsForUser=sockets.get(req.user.id);const old=socketsForUser?.get(req.params.id);if(old)old.close(4001,'Device revoked');socketsForUser?.delete(req.params.id);
   res.json({ok:true});
@@ -361,16 +566,33 @@ app.put('/api/devices/me/message-key', auth, asyncRoute(async (req, res) => {
   if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
   const data = z.object({ publicKey: deviceMessagePublicKeySchema, version: z.literal(1).default(1) }).parse(req.body);
   if (Buffer.from(data.publicKey, 'base64url').length !== 32) return res.status(400).json({ error: 'Cihaz açık anahtarı 32 bayt olmalıdır.' });
-  const result = await db.query(`
-    UPDATE devices SET message_public_key=COALESCE(message_public_key,$1),
-      message_key_version=1,
-      message_key_created_at=COALESCE(message_key_created_at,now())
-    WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL AND pairing_token_hash IS NULL
-    RETURNING message_public_key AS "publicKey",message_key_version AS version,message_key_created_at AS "createdAt"
-  `, [data.publicKey, req.deviceId, req.user.id]);
-  if (!result.rowCount) return res.status(404).json({ error: 'Etkin cihaz kaydı bulunamadı.' });
-  if (result.rows[0].publicKey !== data.publicKey) return res.status(409).json({ error: 'Bu cihazda zaten başka bir mesaj anahtarı kayıtlı. Anahtar değiştirme işlemi ayrı onay gerektirir.' });
-  res.json({ key: result.rows[0] });
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const prior = await client.query(
+      'SELECT message_public_key FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND pairing_token_hash IS NULL FOR UPDATE',
+      [req.deviceId, req.user.id]
+    );
+    if (!prior.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Etkin cihaz kaydı bulunamadı.' }); }
+    if (prior.rows[0].message_public_key && prior.rows[0].message_public_key !== data.publicKey) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Bu cihazda zaten başka bir mesaj anahtarı kayıtlı. Anahtar değiştirme işlemi ayrı onay gerektirir.' });
+    }
+    const result = await client.query(`
+      UPDATE devices SET message_public_key=COALESCE(message_public_key,$1),
+        message_key_version=1,
+        message_key_created_at=COALESCE(message_key_created_at,now())
+      WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL AND pairing_token_hash IS NULL
+      RETURNING message_public_key AS "publicKey",message_key_version AS version,message_key_created_at AS "createdAt"
+    `, [data.publicKey, req.deviceId, req.user.id]);
+    if (!prior.rows[0].message_public_key) {
+      await client.query(`UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE
+        WHERE EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=chat_groups.id AND gm.user_id=$1)`, [req.user.id]);
+    }
+    await client.query('COMMIT');
+    res.json({ key: result.rows[0] });
+  } catch (error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
 }));
 app.get('/api/users/:username/devices', auth, asyncRoute(async (req, res) => {
   const username = usernameSchema.parse(req.params.username).toLowerCase();
@@ -457,7 +679,8 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
   const data = z.object({
     to: usernameSchema,
     recipientEnvelopes: z.array(envelopeSchema).min(1).max(50),
-    senderEnvelopes: z.array(envelopeSchema).min(1).max(50)
+    senderEnvelopes: z.array(envelopeSchema).min(1).max(50),
+    attachmentIds: z.array(z.string().uuid()).max(5).default([])
   }).parse(req.body);
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
@@ -489,6 +712,20 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Etkin cihaz anahtarları değişti veya zarf listesi eksik. Cihaz listesini yenileyip tekrar deneyin.' });
     }
+    if (new Set(data.attachmentIds).size !== data.attachmentIds.length) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Aynı medya eki birden fazla kez gönderilemez.' });
+    }
+    if (data.attachmentIds.length) {
+      const owned = await client.query(
+        'SELECT id FROM encrypted_attachments WHERE id=ANY($1::uuid[]) AND uploader_id=$2 FOR SHARE',
+        [data.attachmentIds, req.user.id]
+      );
+      if (owned.rowCount !== data.attachmentIds.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Medya eki bulunamadı veya bu cihazın hesabına ait değil.' });
+      }
+    }
     const id = randomUUID();
     const saved = await client.query(
       "INSERT INTO messages(id,sender_id,recipient_id,ciphertext,sender_ciphertext) VALUES($1,$2,$3,'NOVA_DEVICE_ENVELOPES_V1',NULL) RETURNING created_at",
@@ -504,25 +741,96 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
         [id,envelope.deviceId,envelope.userId,envelope.ciphertext]
       );
     }
+    for (const attachmentId of data.attachmentIds) {
+      await client.query('INSERT INTO message_attachments(message_id,attachment_id) VALUES($1,$2)', [id, attachmentId]);
+    }
     await client.query('COMMIT');
     for (const envelope of allEnvelopes) {
       const targetUserId = envelope.userId;
       const target = sockets.get(targetUserId)?.get(envelope.deviceId);
       if (target?.readyState === WebSocket.OPEN) {
-        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,ciphertext:envelope.ciphertext,deviceEnvelope:true,mine:targetUserId===req.user.id,createdAt:saved.rows[0].created_at})); } catch {}
+        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,to:data.to.toLowerCase(),ciphertext:envelope.ciphertext,deviceEnvelope:true,mine:targetUserId===req.user.id,attachmentIds:data.attachmentIds,createdAt:saved.rows[0].created_at})); } catch {}
       }
     }
-    res.status(201).json({ id, createdAt: saved.rows[0].created_at, deviceEnvelope: true });
+    res.status(201).json({ id, createdAt: saved.rows[0].created_at, deviceEnvelope: true, attachmentIds: data.attachmentIds });
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
   } finally { client.release(); }
 }));
+// Encrypted media is uploaded once as opaque bytes. Its decryption key belongs inside device envelopes only.
+app.post('/api/media/encrypted', mediaUploadLimiter, auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const data = z.object({
+    id: z.string().uuid(),
+    ciphertext: z.string().min(24).max(9800000),
+    mimeType: z.string().trim().min(3).max(120)
+  }).parse(req.body);
+  if (!data.mimeType.includes('/') || !/^[a-zA-Z0-9.+\/-]+$/.test(data.mimeType) ||
+      !/^(image|video|application|audio|text)\//i.test(data.mimeType)) {
+    return res.status(400).json({ error: 'Desteklenmeyen medya türü.' });
+  }
+  const encryptedBytes = Buffer.from(data.ciphertext, 'base64');
+  const maxEncryptedBytes = 7 * 1024 * 1024 + 16;
+  if (!encryptedBytes.length || encryptedBytes.length > maxEncryptedBytes ||
+      encryptedBytes.toString('base64') !== data.ciphertext) {
+    return res.status(413).json({ error: 'Şifreli dosya boyutu veya Base64 biçimi geçersiz.' });
+  }
+  const id = data.id;
+  await db.query(
+    'INSERT INTO encrypted_attachments(id,uploader_id,ciphertext,mime_type,byte_size) VALUES($1,$2,$3,$4,$5)',
+    [id, req.user.id, encryptedBytes, data.mimeType, encryptedBytes.length]
+  );
+  res.status(201).json({ id, byteSize: encryptedBytes.length });
+}));
+
+app.delete('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const attachmentId = z.string().uuid().parse(req.params.id);
+  const removed = await db.query(`
+    DELETE FROM encrypted_attachments a
+    WHERE a.id=$1 AND a.uploader_id=$2
+      AND NOT EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.attachment_id=a.id)
+    RETURNING a.id
+  `, [attachmentId, req.user.id]);
+  if (!removed.rowCount) return res.status(404).json({ error: 'Silinebilecek sahipsiz medya bulunamadı.' });
+  res.status(204).end();
+}));
+
+app.get('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const attachmentId = z.string().uuid().parse(req.params.id);
+  const q = await db.query(`
+    SELECT a.ciphertext,a.mime_type AS "mimeType",a.byte_size AS "byteSize"
+    FROM encrypted_attachments a
+    JOIN message_attachments ma ON ma.attachment_id=a.id
+    JOIN messages m ON m.id=ma.message_id
+    JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2 AND env.recipient_user_id=$3
+    WHERE a.id=$1 AND (m.sender_id=$3 OR m.recipient_id=$3)
+    LIMIT 1
+  `, [attachmentId, req.deviceId, req.user.id]);
+  if (!q.rowCount) return res.status(404).json({ error: 'Şifreli medya bulunamadı veya bu cihazın erişim izni yok.' });
+  res.json({
+    ciphertext: q.rows[0].ciphertext.toString('base64'),
+    mimeType: q.rows[0].mimeType,
+    byteSize: q.rows[0].byteSize
+  });
+}));
+
 app.post('/api/messages', auth, asyncRoute(async (req, res) => {
   const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(13000000), senderCiphertext: z.string().min(20).max(13000000).optional() }).parse(req.body);
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
   if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
+  const enrolled = await db.query(
+    `SELECT count(*)::int AS count FROM devices
+     WHERE user_id=ANY($1::uuid[]) AND revoked_at IS NULL
+       AND pairing_token_hash IS NULL AND message_public_key IS NOT NULL`,
+    [[req.user.id, recipient.rows[0].id]]
+  );
+  if (enrolled.rows[0].count > 0) {
+    return res.status(426).json({ error: 'Bu sohbet cihaz bazlı şifreleme kullanıyor. Eski mesaj gönderim yolu kapatıldı.' });
+  }
   const id = randomUUID();
   const saved = await db.query(
     'INSERT INTO messages(id,sender_id,recipient_id,ciphertext,sender_ciphertext) VALUES($1,$2,$3,$4,$5) RETURNING created_at',
@@ -656,12 +964,17 @@ app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=
       if(admins.rows[0].n<=1){await client.query('ROLLBACK');return res.status(400).json({error:'Son yönetici gruptan ayrılamaz.'});}
     }
     await client.query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
+    await client.query('DELETE FROM group_device_key_envelopes WHERE group_id=$1 AND recipient_user_id=$2',[req.params.id,target.rows[0].id]);
+    await client.query(`DELETE FROM group_device_message_envelopes
+      WHERE recipient_user_id=$2 AND message_id IN (SELECT id FROM group_messages WHERE group_id=$1)`,[req.params.id,target.rows[0].id]);
     await client.query('UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE WHERE id=$1',[req.params.id]);
     await client.query('COMMIT');
     res.json({ok:true});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor. Eski grup mesaj yolu kapatıldı.'});
+
   const data=z.object({envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(13000000)})).min(1).max(100)}).parse(req.body);
   const id=randomUUID(),client=await db.connect();
   let createdAt,members=[];
@@ -691,6 +1004,8 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.post('/api/groups/:id/keys', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı anahtar dağıtımı kullanıyor. Eski grup anahtar yolu kapatıldı.'});
+
   const data=z.object({epoch:z.number().int().positive(),envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(20000)})).min(1).max(100)}).parse(req.body);
   const client=await db.connect();
   try{
@@ -716,6 +1031,8 @@ app.post('/api/groups/:id/keys', auth, asyncRoute(async(req,res)=>{
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.get('/api/groups/:id/keys/current', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı anahtar dağıtımı kullanıyor.'});
+
   const q=await db.query(`SELECT g.key_epoch AS "keyEpoch",g.key_rotation_required AS "rotationRequired",e.ciphertext
     FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id AND gm.user_id=$2
     LEFT JOIN group_key_envelopes e ON e.group_id=g.id AND e.epoch=g.key_epoch AND e.recipient_id=$2
@@ -724,6 +1041,8 @@ app.get('/api/groups/:id/keys/current', auth, asyncRoute(async(req,res)=>{
   res.json(q.rows[0]);
 }));
 app.get('/api/groups/:id/keys/:epoch', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı anahtar dağıtımı kullanıyor.'});
+
   const epoch=Number(req.params.epoch);
   if(!Number.isSafeInteger(epoch)||epoch<1)return res.status(400).json({error:'Anahtar dönemi geçersiz.'});
   const q=await db.query(`SELECT e.ciphertext FROM group_key_envelopes e
@@ -732,6 +1051,136 @@ app.get('/api/groups/:id/keys/:epoch', auth, asyncRoute(async(req,res)=>{
   if(!q.rowCount)return res.status(404).json({error:'Bu anahtar dönemi için erişiminiz yok.'});
   res.json({epoch,ciphertext:q.rows[0].ciphertext});
 }));
+app.get('/api/groups/:id/devices', auth, asyncRoute(async(req,res)=>{
+  const member=await db.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
+  if(!member.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
+  const roster=await loadGroupDeviceRoster(db,req.params.id);
+  res.json({devices:roster});
+}));
+app.post('/api/groups/:id/device-keys', auth, asyncRoute(async(req,res)=>{
+  if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
+  const data=z.object({
+    epoch:z.number().int().positive(),
+    envelopes:z.array(z.object({deviceId:z.string().uuid(),ciphertext:z.string().min(20).max(20000)})).min(1).max(500)
+  }).parse(req.body);
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    const group=await client.query('SELECT id,key_epoch AS "keyEpoch" FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+    if(!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Grup anahtarını yalnızca yönetici yenileyebilir.'});}
+    const roster=await loadGroupDeviceRoster(client,req.params.id);
+    if(roster.some(row=>!row.deviceId||!row.publicKey)){await client.query('ROLLBACK');return res.status(409).json({error:'Her grup üyesi etkin bir cihaz mesaj anahtarı kaydetmelidir.'});}
+    const expected=new Map(roster.map(row=>[row.deviceId,row.userId]));
+    const supplied=new Map(data.envelopes.map(item=>[item.deviceId,item.ciphertext]));
+    if(data.epoch!==group.rows[0].keyEpoch+1||supplied.size!==expected.size||data.envelopes.length!==expected.size||[...expected.keys()].some(id=>!supplied.has(id))){
+      await client.query('ROLLBACK');return res.status(409).json({error:'Cihaz zarfları veya anahtar dönemi güncel grup cihaz listesiyle eşleşmiyor.'});
+    }
+    if(!expected.has(req.deviceId)){await client.query('ROLLBACK');return res.status(403).json({error:'Bu cihaz grubun etkin cihaz listesinde değil.'});}
+    for(const [deviceId,userId] of expected){
+      await client.query('INSERT INTO group_device_key_envelopes(group_id,epoch,device_id,recipient_user_id,ciphertext) VALUES($1,$2,$3,$4,$5)',[req.params.id,data.epoch,deviceId,userId,supplied.get(deviceId)]);
+    }
+    await client.query('UPDATE chat_groups SET key_epoch=$2,key_rotation_required=FALSE WHERE id=$1',[req.params.id,data.epoch]);
+    await client.query('COMMIT');
+    res.json({ok:true,epoch:data.epoch});
+  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}));
+app.get('/api/groups/:id/device-keys/current', auth, asyncRoute(async(req,res)=>{
+  if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
+  const q=await db.query(`SELECT g.key_epoch AS "keyEpoch",
+    (g.key_rotation_required OR EXISTS(
+      SELECT 1 FROM group_members gm
+      LEFT JOIN devices d ON d.user_id=gm.user_id AND d.revoked_at IS NULL AND d.pairing_token_hash IS NULL
+      WHERE gm.group_id=g.id AND (d.id IS NULL OR d.message_public_key IS NULL OR NOT EXISTS(
+        SELECT 1 FROM group_device_key_envelopes e WHERE e.group_id=g.id AND e.epoch=g.key_epoch AND e.device_id=d.id
+      ))
+    )) AS "rotationRequired",mine.ciphertext
+    FROM chat_groups g
+    JOIN group_members gm ON gm.group_id=g.id AND gm.user_id=$2
+    LEFT JOIN group_device_key_envelopes mine ON mine.group_id=g.id AND mine.epoch=g.key_epoch AND mine.device_id=$3 AND mine.recipient_user_id=$2
+    WHERE g.id=$1`,[req.params.id,req.user.id,req.deviceId]);
+  if(!q.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
+  res.json(q.rows[0]);
+}));
+app.get('/api/groups/:id/device-keys/:epoch', auth, asyncRoute(async(req,res)=>{
+  if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
+  const epoch=Number(req.params.epoch);
+  if(!Number.isSafeInteger(epoch)||epoch<1)return res.status(400).json({error:'Anahtar dönemi geçersiz.'});
+  const q=await db.query(`SELECT e.ciphertext FROM group_device_key_envelopes e
+    JOIN group_members gm ON gm.group_id=e.group_id AND gm.user_id=e.recipient_user_id
+    JOIN devices d ON d.id=e.device_id AND d.user_id=e.recipient_user_id AND d.revoked_at IS NULL
+    WHERE e.group_id=$1 AND e.epoch=$2 AND e.device_id=$3 AND e.recipient_user_id=$4`,[req.params.id,epoch,req.deviceId,req.user.id]);
+  if(!q.rowCount)return res.status(404).json({error:'Bu cihazın grup anahtarı zarfı bulunamadı.'});
+  res.json({epoch,ciphertext:q.rows[0].ciphertext});
+}));
+app.post('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
+  if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
+  const data=z.object({envelopes:z.array(z.object({deviceId:z.string().uuid(),ciphertext:z.string().min(20).max(13000000)})).min(1).max(500)}).parse(req.body);
+  const id=randomUUID(),client=await db.connect();
+  let createdAt,keyEpoch,roster=[];
+  try{
+    await client.query('BEGIN');
+    const group=await client.query('SELECT id,key_epoch AS "keyEpoch",key_rotation_required AS "rotationRequired" FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    roster=await loadGroupDeviceRoster(client,req.params.id);
+    if(!roster.some(row=>row.userId===req.user.id)){await client.query('ROLLBACK');return res.status(403).json({error:'Bu gruba mesaj gönderme yetkiniz yok.'});}
+    if(roster.some(row=>!row.deviceId||!row.publicKey)){await client.query('ROLLBACK');return res.status(409).json({error:'Her grup üyesinin etkin cihaz mesaj anahtarı olmalıdır.'});}
+    if(group.rows[0].rotationRequired){await client.query('ROLLBACK');return res.status(409).json({error:'Grup üyeliği veya cihaz listesi değişti. Önce grup anahtarı yenilenmeli.'});}
+    const expected=new Map(roster.map(row=>[row.deviceId,row.userId]));
+    const supplied=new Map(data.envelopes.map(item=>[item.deviceId,item.ciphertext]));
+    if(supplied.size!==expected.size||data.envelopes.length!==expected.size||[...expected.keys()].some(deviceId=>!supplied.has(deviceId))){
+      await client.query('ROLLBACK');return res.status(400).json({error:'Her etkin grup cihazı için tam olarak bir şifreli mesaj zarfı gereklidir.'});
+    }
+    if(!expected.has(req.deviceId)){await client.query('ROLLBACK');return res.status(403).json({error:'Bu cihaz grubun etkin cihaz listesinde değil.'});}
+    const keyRows=await client.query('SELECT device_id FROM group_device_key_envelopes WHERE group_id=$1 AND epoch=$2 AND device_id=ANY($3::uuid[])',[req.params.id,group.rows[0].keyEpoch,[...expected.keys()]]);
+    if(keyRows.rowCount!==expected.size){await client.query('ROLLBACK');return res.status(409).json({error:'Grup anahtarının tüm etkin cihazlara dağıtıldığı doğrulanamadı.'});}
+    const inserted=await client.query('INSERT INTO group_messages(id,group_id,sender_id,key_epoch) VALUES($1,$2,$3,$4) RETURNING created_at',[id,req.params.id,req.user.id,group.rows[0].keyEpoch]);
+    createdAt=inserted.rows[0].created_at;keyEpoch=group.rows[0].keyEpoch;
+    for(const [deviceId,userId] of expected){
+      await client.query('INSERT INTO group_device_message_envelopes(message_id,device_id,recipient_user_id,ciphertext) VALUES($1,$2,$3,$4)',[id,deviceId,userId,supplied.get(deviceId)]);
+    }
+    await client.query('COMMIT');
+    const byDevice=new Map(roster.map(row=>[row.deviceId,row.userId]));
+    for(const envelope of data.envelopes){
+      sendToDevice(byDevice.get(envelope.deviceId),envelope.deviceId,{type:'group_device_message',groupId:req.params.id,id,from:req.user.username,ciphertext:envelope.ciphertext,createdAt,keyEpoch,deviceEnvelope:true});
+    }
+    res.status(201).json({id,createdAt,keyEpoch});
+  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}));
+app.get('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
+  if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
+  const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",
+      gm.key_epoch AS "keyEpoch",e.ciphertext,TRUE AS "deviceEnvelope",e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
+    FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
+    JOIN group_device_message_envelopes e ON e.message_id=gm.id AND e.device_id=$3 AND e.recipient_user_id=$2
+    JOIN users u ON u.id=gm.sender_id
+    WHERE mine.group_id=$1 AND mine.user_id=$2 ORDER BY gm.created_at ASC LIMIT 200`,[req.params.id,req.user.id,req.deviceId]);
+  const member=await db.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
+  if(!member.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
+  res.json({messages:q.rows});
+}));
+app.post('/api/groups/:id/device-read', auth, asyncRoute(async(req,res)=>{
+  if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const membership=await client.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
+    if(!membership.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});}
+    const updated=await client.query(`UPDATE group_device_message_envelopes e SET read_at=NOW()
+      FROM group_messages m WHERE e.message_id=m.id AND m.group_id=$1 AND e.device_id=$3
+        AND e.recipient_user_id=$2 AND m.sender_id<>$2 AND e.read_at IS NULL
+      RETURNING m.id AS "messageId",m.sender_id AS "senderId",e.read_at AS "readAt"`,[req.params.id,req.user.id,req.deviceId]);
+    await client.query('COMMIT');
+    const grouped=new Map();
+    for(const row of updated.rows){if(!grouped.has(row.senderId))grouped.set(row.senderId,[]);grouped.get(row.senderId).push({id:row.messageId,readAt:row.readAt});}
+    for(const [senderId,messages] of grouped)sendToUser(senderId,{type:'group_read_receipt',groupId:req.params.id,by:req.user.username,messages});
+    res.json({ok:true,readCount:updated.rowCount,messages:updated.rows.map(row=>({id:row.messageId,readAt:row.readAt}))});
+  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}));
+
 app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
   const client=await db.connect();
   try{
@@ -760,6 +1209,8 @@ app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
 }));
 
 app.get('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı mesajlaşma kullanıyor.'});
+
   const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",gm.key_epoch AS "keyEpoch",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
     FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
     JOIN group_message_envelopes e ON e.message_id=gm.id AND e.recipient_id=$2
@@ -787,6 +1238,31 @@ app.use((error, _req, res, _next) => {
 });
 
 await init();
+async function purgeInactiveAccounts() {
+  let deleted = 0;
+  while (true) {
+    const result = await db.query(`
+      WITH expired AS (
+        SELECT id FROM users
+        WHERE last_activity_at < now()-interval '1 year'
+        ORDER BY last_activity_at
+        LIMIT 100
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM users u USING expired e
+      WHERE u.id=e.id
+      RETURNING u.id
+    `);
+    deleted += result.rowCount;
+    if (result.rowCount < 100) break;
+  }
+  if (deleted) console.log(`NOVA: ${deleted} inactive account(s) permanently deleted.`);
+}
+await purgeInactiveAccounts().catch(error => console.error('NOVA inactive-account cleanup failed:', error));
+const inactivityCleanupTimer = setInterval(() => {
+  void purgeInactiveAccounts().catch(error => console.error('NOVA inactive-account cleanup failed:', error));
+}, 60 * 60 * 1000);
+inactivityCleanupTimer.unref();
 const server = app.listen(PORT, () => console.log(`NOVA API ${PORT} portunda çalışıyor.`));
 const wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', async (req, socket, head) => {

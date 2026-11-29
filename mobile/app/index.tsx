@@ -1,17 +1,115 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { File, Paths } from 'expo-file-system';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import sodium from 'libsodium-wrappers';
+import sodium from 'libsodium-wrappers-sumo';
 
 const API = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/$/, '');
 const APP_LINK_BASE = (process.env.EXPO_PUBLIC_APP_LINK_BASE || API).replace(/\/$/, '');
 
 type User = { id: string; username: string; publicKey: string };
-type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string };
+type Group = { id: string; name: string; role: 'admin' | 'member'; memberCount?: number };
+type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string; sender?: string; keyEpoch?: number };
 
 const b64 = (bytes: Uint8Array) => sodium.to_base64(bytes, sodium.base64_variants.URLSAFE_NO_PADDING);
 const unb64 = (value: string) => sodium.from_base64(value, sodium.base64_variants.URLSAFE_NO_PADDING);
+
+const createUuid = () => {
+  const bytes = sodium.randombytes_buf(16) as Uint8Array;
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+};
+
+const parseMediaPayload = (text: string) => {
+  try {
+    const value = JSON.parse(text);
+    return value?.v === 2 && value?.alg === 'xchacha20poly1305-ietf' && value.attachmentId ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+const isLegacyMediaPayload = (text: string) => {
+  try {
+    const value = JSON.parse(text);
+    return value?.v === 1 && value?.attachmentId && value?.iv && value?.key;
+  } catch {
+    return false;
+  }
+};
+
+function MediaBubble({ payload, token }: { payload: any; token: string }) {
+  const [uri, setUri] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    let cachedFile: File | null = null;
+    (async () => {
+      try {
+        await sodium.ready;
+        const response = await fetch(`${API}/api/media/encrypted/${encodeURIComponent(payload.attachmentId)}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Şifreli medya indirilemedi.');
+        const ciphertext = sodium.from_base64(data.ciphertext, sodium.base64_variants.ORIGINAL);
+        const mediaKey = unb64(payload.key);
+        let clear: Uint8Array;
+        try {
+          clear = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+            null, ciphertext, sodium.from_string(payload.attachmentId), unb64(payload.nonce), mediaKey
+          );
+        } finally {
+          sodium.memzero(mediaKey);
+        }
+        if (payload.type === 'image') {
+          if (active) setUri(`data:${payload.mimeType || data.mimeType || 'image/jpeg'};base64,${sodium.to_base64(clear, sodium.base64_variants.ORIGINAL)}`);
+          return;
+        }
+        const safeName = String(payload.name || 'nova-file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+        const file = new File(Paths.cache, `${payload.attachmentId}-${safeName}`);
+        if (file.exists) file.delete();
+        file.create({ intermediates: true });
+        await file.write(clear);
+        cachedFile = file;
+        if (active) setUri(file.uri);
+        else file.delete();
+      } catch (cause: any) {
+        if (active) setError(cause?.message || 'Medya açılamadı.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+      if (cachedFile?.exists) cachedFile.delete();
+    };
+  }, [payload.attachmentId, payload.key, payload.nonce, payload.name, payload.type, payload.mimeType, token]);
+
+  if (loading) return <Text style={s.mediaHint}>🔒 Şifreli medya açılıyor…</Text>;
+  if (error) return <Text style={s.mediaError}>{error}</Text>;
+  if (payload.type === 'image' && uri) {
+    return <Image source={{ uri }} style={s.mediaImage} resizeMode="contain" />;
+  }
+  return (
+    <Pressable
+      style={s.mediaOpen}
+      onPress={() => {
+        void File.preview(new File(uri), { title: payload.name || 'NOVA medya' })
+          .catch((cause: any) => Alert.alert('NOVA', cause?.message || 'Dosya önizlenemedi.'));
+      }}
+    >
+      <Text style={s.mediaOpenText}>{payload.type === 'video' ? '▶ Videoyu aç' : '📄 Belgeyi aç'} · {payload.name || 'Dosya'}</Text>
+    </Pressable>
+  );
+}
 
 export default function Home() {
   const [screen, setScreen] = useState<'login'|'register'|'recover'>('login');
@@ -20,6 +118,9 @@ export default function Home() {
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [recoveryShown, setRecoveryShown] = useState('');
+  const [passwordChangeMode, setPasswordChangeMode] = useState(false);
+  const [passwordChangeKey, setPasswordChangeKey] = useState('');
+  const [passwordChangeNew, setPasswordChangeNew] = useState('');
   const [token, setToken] = useState('');
   const [me, setMe] = useState<User|null>(null);
   const [privateKey, setPrivateKey] = useState('');
@@ -28,12 +129,19 @@ export default function Home() {
   const [peer, setPeer] = useState<User|null>(null);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [groupName, setGroupName] = useState('');
+  const [groupMembers, setGroupMembers] = useState('');
+  const [activeGroup, setActiveGroup] = useState<Group|null>(null);
 
   const wsRef = useRef<WebSocket|null>(null);
   const tokenRef = useRef('');
   const meRef = useRef<User|null>(null);
   const privateRef = useRef('');
   const peerRef = useRef<User|null>(null);
+  const activeGroupRef = useRef<Group|null>(null);
+  const groupKeyCache = useRef(new Map<string, Uint8Array>());
+  const activeGroupEpochRef = useRef(0);
   const busyRef = useRef(false);
 
   const api = useCallback(async (path: string, body?: unknown, method = 'POST', authToken = tokenRef.current) => {
@@ -53,6 +161,119 @@ export default function Home() {
     return data;
   }, []);
 
+  const getDeviceId = async () => {
+    let id = await SecureStore.getItemAsync('nova_device_id');
+    if (!id) {
+      const bytes = sodium.randombytes_buf(16) as Uint8Array;
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+      id = `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+      await SecureStore.setItemAsync('nova_device_id', id);
+    }
+    return id as string;
+  };
+
+  const getDeviceName = () => `NOVA ${Platform.OS} ${String(Platform.Version)}`.slice(0, 80);
+
+  const makePasswordVault = async (secret: Uint8Array, passwordText: string) => {
+    const salt = sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
+    const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+    const opsLimit = sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE;
+    const memLimit = sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE;
+    const key = sodium.crypto_pwhash(
+      sodium.crypto_secretbox_KEYBYTES,
+      sodium.from_string(passwordText),
+      salt,
+      opsLimit,
+      memLimit,
+      sodium.crypto_pwhash_ALG_ARGON2ID13
+    );
+    try {
+      const cipher = sodium.crypto_secretbox_easy(secret, nonce, key);
+      return JSON.stringify({ v: 2, kdf: 'argon2id13', opsLimit, memLimit, salt: b64(salt), nonce: b64(nonce), cipher: b64(cipher) });
+    } finally {
+      sodium.memzero(key);
+    }
+  };
+
+  const openPasswordVault = async (vaultText: string, passwordText: string) => {
+    const vault = JSON.parse(vaultText);
+    if (vault?.v !== 2 || vault?.kdf !== 'argon2id13' ||
+        vault.opsLimit !== sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE ||
+        vault.memLimit !== sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE) {
+      throw new Error('Bu cihaz eski parola kasası biçimini açamıyor. Kurtarma anahtarını kullanın.');
+    }
+    const key = sodium.crypto_pwhash(
+      sodium.crypto_secretbox_KEYBYTES,
+      sodium.from_string(passwordText),
+      unb64(vault.salt),
+      vault.opsLimit,
+      vault.memLimit,
+      sodium.crypto_pwhash_ALG_ARGON2ID13
+    );
+    try {
+      const clear = sodium.crypto_secretbox_open_easy(unb64(vault.cipher), unb64(vault.nonce), key);
+      if (!clear) throw new Error('Şifreleme anahtarı açılamadı. Şifrenizi kontrol edin.');
+      return clear as Uint8Array;
+    } finally {
+      sodium.memzero(key);
+    }
+  };
+
+  const ensureDeviceMessageKey = async () => {
+    await sodium.ready;
+    const current = meRef.current;
+    if (!current) throw new Error('Önce oturum açın.');
+    const deviceId = await getDeviceId();
+    const publicStorageKey = `nova_message_public_${deviceId}`;
+    const privateStorageKey = `nova_message_private_${deviceId}`;
+    let publicKey = await SecureStore.getItemAsync(publicStorageKey);
+    let privateKeyValue = await SecureStore.getItemAsync(privateStorageKey);
+    if (Boolean(publicKey) !== Boolean(privateKeyValue)) {
+      throw new Error('Cihaz mesaj anahtarı kaydı eksik. Güvenlik nedeniyle otomatik yenilenmedi.');
+    }
+    const registry = await api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET');
+    const serverDevice = (registry.devices || []).find((device: any) => device.id === deviceId);
+    if (!serverDevice) throw new Error('Bu cihaz sunucu kayıtlarında etkin değil.');
+    if (!publicKey && serverDevice.publicKey) {
+      throw new Error('Sunucuda bu cihaza ait anahtar var ancak yerel özel anahtar bulunamadı.');
+    }
+    if (publicKey && serverDevice.publicKey && publicKey !== serverDevice.publicKey) {
+      throw new Error('Yerel ve sunucu cihaz anahtarları uyuşmuyor.');
+    }
+    if (!publicKey) {
+      const pair = sodium.crypto_box_keypair();
+      const generatedPublicKey = b64(pair.publicKey);
+      const generatedPrivateKey = b64(pair.privateKey);
+      await SecureStore.setItemAsync(privateStorageKey, generatedPrivateKey);
+      await SecureStore.setItemAsync(publicStorageKey, generatedPublicKey);
+      publicKey = generatedPublicKey;
+      privateKeyValue = generatedPrivateKey;
+    }
+    if (!publicKey || !privateKeyValue) throw new Error('Cihaz mesaj anahtarı oluşturulamadı.');
+    await api('/api/devices/me/message-key', { publicKey }, 'PUT');
+    return { deviceId, publicKey };
+  };
+
+  const decryptMessagePacket = async (packet: any) => {
+    if (packet.deviceEnvelope) {
+      const deviceId = await getDeviceId();
+      const publicKey = await SecureStore.getItemAsync(`nova_message_public_${deviceId}`);
+      const secretKey = await SecureStore.getItemAsync(`nova_message_private_${deviceId}`);
+      if (!publicKey || !secretKey) throw new Error('Bu cihazın mesaj anahtarı bulunamadı.');
+      const clear = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(publicKey), unb64(secretKey));
+      if (!clear) throw new Error('Cihaz mesaj zarfı açılamadı.');
+      return sodium.to_string(clear);
+    }
+    const current = meRef.current;
+    const secret = privateRef.current;
+    if (!current || !secret) throw new Error('Eski mesajı açmak için hesap anahtarı gerekli.');
+    const clear = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(current.publicKey), unb64(secret));
+    if (!clear) throw new Error('Eski mesaj çözülemedi.');
+    return sodium.to_string(clear);
+  };
+
   const storeSession = async (newToken: string, user: User, secret: string) => {
     tokenRef.current = newToken;
     meRef.current = user;
@@ -71,10 +292,11 @@ export default function Home() {
     let key = await SecureStore.getItemAsync(storageKey);
 
     if (!key) {
-      key = b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES));
-      await SecureStore.setItemAsync(storageKey, key);
+      const generatedKey = b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES));
+      await SecureStore.setItemAsync(storageKey, generatedKey);
+      key = generatedKey;
     }
-
+    if (!key) throw new Error('Yerel geçmiş anahtarı oluşturulamadı.');
     return unb64(key);
   };
 
@@ -140,38 +362,32 @@ export default function Home() {
       const latest = list.slice(-5000);
       await writeHistory(other, latest);
 
-      if (peerRef.current?.username === other) setMessages(latest);
+      if (peerRef.current?.username === other || (activeGroupRef.current && other === `group_${activeGroupRef.current.id}`)) setMessages(latest);
     }
   };
 
   const receivePacket = useCallback(async (packet: any) => {
     try {
       const current = meRef.current;
-      const secret = privateRef.current;
+      if (!current || typeof packet.id !== 'string') return;
 
-      if (!current || !secret || typeof packet.id !== 'string') return;
+      const text = await decryptMessagePacket(packet);
+      const conversation = packet.mine ? packet.to : packet.from;
+      if (!conversation) throw new Error('Mesajın sohbet bilgisi eksik.');
 
-      const clear = sodium.crypto_box_seal_open(
-        unb64(packet.ciphertext),
-        unb64(current.publicKey),
-        unb64(secret)
-      );
-
-      if (!clear) throw new Error('Şifre çözme başarısız.');
-
-      const text = sodium.to_string(clear);
-
-      await saveMessage(packet.from, {
+      await saveMessage(conversation, {
         id: packet.id,
         text,
-        mine: false,
+        mine: !!packet.mine,
         createdAt: packet.createdAt
       });
 
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'ack', id: packet.id }));
-      } else {
-        await api(`/api/messages/${packet.id}`, undefined, 'DELETE');
+      if (!packet.mine) {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'ack', id: packet.id }));
+        } else {
+          await api(`/api/messages/${packet.id}/ack`, {}, 'POST');
+        }
       }
     } catch (error: any) {
       console.warn('NOVA incoming message:', error?.message || error);
@@ -213,6 +429,23 @@ export default function Home() {
       try {
         const packet = JSON.parse(String(event.data));
         if (packet.type === 'message') void receivePacket(packet);
+        if (packet.type === 'group_device_message') {
+          void (async () => {
+            try {
+              const text = await decryptGroupPacket(packet);
+              await saveMessage(`group_${packet.groupId}`, {
+                id: packet.id,
+                text,
+                mine: packet.from === meRef.current?.username,
+                sender: packet.from,
+                keyEpoch: packet.keyEpoch,
+                createdAt: packet.createdAt
+              });
+            } catch (error: any) {
+              console.warn('NOVA group message:', error?.message || error);
+            }
+          })();
+        }
       } catch (error) {
         console.warn('NOVA socket packet:', error);
       }
@@ -243,6 +476,7 @@ export default function Home() {
         if (!key || !active) return;
 
         await storeSession(savedToken, user, key);
+        await ensureDeviceMessageKey();
         connectSocket(savedToken);
       } catch {
         await SecureStore.deleteItemAsync('nova_token');
@@ -274,15 +508,21 @@ export default function Home() {
         cipher: b64(sodium.crypto_secretbox_easy(kp.privateKey, nonce, recoveryBytes))
       });
 
+      const deviceId = await getDeviceId();
+      const passwordVault = await makePasswordVault(kp.privateKey, password);
       const result = await api('/api/register', {
         username: username.trim().toLowerCase(),
         password,
         publicKey: b64(kp.publicKey),
+        deviceId,
+        deviceName: getDeviceName(),
         recoveryKey,
-        recoveryVault
+        recoveryVault,
+        passwordVault
       }, 'POST', '');
 
       await storeSession(result.token, result.user, b64(kp.privateKey));
+      await ensureDeviceMessageKey();
       setRecoveryShown(recoveryKey);
       connectSocket(result.token);
     } catch (error: any) {
@@ -294,22 +534,35 @@ export default function Home() {
     try {
       await sodium.ready;
 
+      const deviceId = await getDeviceId();
       const result = await api('/api/login', {
         username: username.trim().toLowerCase(),
-        password
+        password,
+        deviceId,
+        deviceName: getDeviceName()
       }, 'POST', '');
 
-      const secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
-
+      let secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
+      if (!secret && result.passwordVault) {
+        try {
+          secret = b64(await openPasswordVault(result.passwordVault, password));
+        } catch {
+          Alert.alert(
+            'Kurtarma anahtarı gerekli',
+            'Bu hesap eski parola kasası biçimini kullanıyor. Kurtarma sekmesinde kurtarma anahtarınızla bu cihazı açın.',
+            [{ text: 'Kurtarma ekranı', onPress: () => setScreen('recover') }]
+          );
+          return;
+        }
+      }
       if (!secret) {
-        Alert.alert(
-          'Özel anahtar bulunamadı',
-          'Bu cihazda hesabın şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınla bu cihazı tanıt.'
-        );
+        Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda hesap anahtarı yok. Kurtarma anahtarınızla devam edin.');
+        setScreen('recover');
         return;
       }
 
       await storeSession(result.token, result.user, secret);
+      await ensureDeviceMessageKey();
       connectSocket(result.token);
     } catch (error: any) {
       Alert.alert('NOVA', error.message);
@@ -322,12 +575,10 @@ export default function Home() {
 
       const name = username.trim().toLowerCase();
 
-      const vaultData = await api(
-        `/api/recovery-vault/${encodeURIComponent(name)}`,
-        undefined,
-        'GET',
-        ''
-      );
+      const vaultData = await api('/api/recovery/verify', {
+        username: name,
+        recoveryKey: recoveryKeyInput.trim()
+      }, 'POST', '');
 
       const vault = JSON.parse(vaultData.recoveryVault);
       const recoveryBytes = unb64(recoveryKeyInput.trim());
@@ -340,19 +591,45 @@ export default function Home() {
 
       if (!privateBytes) throw new Error('Kurtarma anahtarı yanlış.');
 
+      const passwordVault = await makePasswordVault(privateBytes, newPassword);
+      const deviceId = await getDeviceId();
       const result = await api('/api/recover', {
         username: name,
         recoveryKey: recoveryKeyInput.trim(),
-        newPassword
+        newPassword,
+        passwordVault,
+        deviceId,
+        deviceName: getDeviceName()
       }, 'POST', '');
 
       await storeSession(result.token, result.user, b64(privateBytes));
+      await ensureDeviceMessageKey();
       connectSocket(result.token);
       setScreen('login');
 
       Alert.alert('NOVA', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
     } catch (error: any) {
       Alert.alert('Hesap kurtarma', error.message);
+    }
+  };
+
+  const changePassword = async () => {
+    try {
+      await sodium.ready;
+      if (!privateRef.current) throw new Error('Bu cihazda hesap şifreleme anahtarı yok. Güvenlik anahtarıyla hesap kurtarma yapın.');
+      if (passwordChangeNew.length < 12) throw new Error('Yeni şifre en az 12 karakter olmalı.');
+      const passwordVault = await makePasswordVault(unb64(privateRef.current), passwordChangeNew);
+      await api('/api/password/change', {
+        recoveryKey: passwordChangeKey.trim(),
+        newPassword: passwordChangeNew,
+        passwordVault
+      });
+      setPasswordChangeMode(false);
+      setPasswordChangeKey('');
+      setPasswordChangeNew('');
+      Alert.alert('NOVA', 'Şifren değiştirildi. Güvenlik anahtarın değişmedi.');
+    } catch (error: any) {
+      Alert.alert('Şifre değiştirilemedi', error.message);
     }
   };
 
@@ -372,15 +649,184 @@ export default function Home() {
       }
 
       peerRef.current = user;
+      activeGroupRef.current = null;
+      setActiveGroup(null);
       setPeer(user);
       setTarget(user.username);
 
       await loadHistory(user.username);
+      const remote = await api(`/api/conversations/${encodeURIComponent(user.username)}/messages`, undefined, 'GET');
+      for (const item of remote.messages || []) {
+        try {
+          const text = await decryptMessagePacket(item);
+          await saveMessage(user.username, {
+            id: item.id,
+            text,
+            mine: !!item.mine,
+            createdAt: item.createdAt
+          });
+        } catch (error: any) {
+          console.warn('NOVA history item:', error?.message || error);
+        }
+      }
       await syncPending();
     } catch (error: any) {
       Alert.alert('NOVA', error.message);
     }
   };
+
+  const loadGroups = async () => {
+    try {
+      const result = await api('/api/groups', undefined, 'GET');
+      setGroups(result.groups || []);
+    } catch (error: any) {
+      console.warn('NOVA group list:', error?.message || error);
+    }
+  };
+
+  const getDeviceMessageKeyPair = async () => {
+    const deviceId = await getDeviceId();
+    const publicKey = await SecureStore.getItemAsync(`nova_message_public_${deviceId}`);
+    const privateKeyValue = await SecureStore.getItemAsync(`nova_message_private_${deviceId}`);
+    if (!publicKey || !privateKeyValue) throw new Error('Cihaz mesaj anahtarı hazır değil.');
+    return { publicKey, privateKey: unb64(privateKeyValue) };
+  };
+
+  const getGroupEpochKey = async (groupId: string, epoch: number) => {
+    const cacheKey = `${groupId}:${epoch}`;
+    const cached = groupKeyCache.current.get(cacheKey);
+    if (cached) return cached;
+    const wrapped = await api(`/api/groups/${encodeURIComponent(groupId)}/device-keys/${epoch}`, undefined, 'GET');
+    const device = await getDeviceMessageKeyPair();
+    const raw = sodium.crypto_box_seal_open(unb64(wrapped.ciphertext), unb64(device.publicKey), device.privateKey);
+    if (!raw || raw.length !== sodium.crypto_secretbox_KEYBYTES) throw new Error('Grup anahtarı açılamadı.');
+    groupKeyCache.current.set(cacheKey, raw);
+    return raw;
+  };
+
+  const rotateGroupKey = async (groupId: string, currentEpoch: number) => {
+    await ensureDeviceMessageKey();
+    const roster = await api(`/api/groups/${encodeURIComponent(groupId)}/devices`, undefined, 'GET');
+    const devices = roster.devices || [];
+    if (!devices.length || devices.some((device: any) => !device.deviceId || !device.publicKey)) {
+      throw new Error('Her grup üyesinin etkin cihaz mesaj anahtarını kaydetmesi gerekiyor.');
+    }
+    const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES) as Uint8Array;
+    const envelopes = devices.map((device: any) => ({
+      deviceId: device.deviceId,
+      ciphertext: b64(sodium.crypto_box_seal(key, unb64(device.publicKey)))
+    }));
+    const epoch = currentEpoch + 1;
+    await api(`/api/groups/${encodeURIComponent(groupId)}/device-keys`, { epoch, envelopes });
+    groupKeyCache.current.set(`${groupId}:${epoch}`, key);
+    return { key, epoch };
+  };
+
+  const decryptGroupPacket = async (packet: any) => {
+    const device = await getDeviceMessageKeyPair();
+    const wrapped = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(device.publicKey), device.privateKey);
+    if (!wrapped) throw new Error('Grup mesaj zarfı açılamadı.');
+    const payload = JSON.parse(sodium.to_string(wrapped));
+    if (payload.v !== 2 || payload.epoch !== packet.keyEpoch) throw new Error('Grup mesajı anahtar dönemi uyuşmuyor.');
+    const key = await getGroupEpochKey(packet.groupId, packet.keyEpoch);
+    const clear = sodium.crypto_secretbox_open_easy(unb64(payload.ciphertext), unb64(payload.nonce), key);
+    if (!clear) throw new Error('Grup mesajı çözülemedi.');
+    return sodium.to_string(clear);
+  };
+
+  const openGroup = async (group: Group) => {
+    try {
+      const detail = await api(`/api/groups/${encodeURIComponent(group.id)}`, undefined, 'GET');
+      const currentGroup: Group = { ...group, role: detail.group.role || group.role };
+      activeGroupRef.current = currentGroup;
+      setActiveGroup(currentGroup);
+      peerRef.current = null;
+      setPeer(null);
+      setTarget('');
+      await loadHistory(`group_${group.id}`);
+
+      const keyState = await api(`/api/groups/${encodeURIComponent(group.id)}/device-keys/current`, undefined, 'GET');
+      if (keyState.rotationRequired) {
+        if (currentGroup.role !== 'admin') throw new Error('Grup yöneticisinin yeni grup anahtarını dağıtması bekleniyor.');
+        const rotated = await rotateGroupKey(group.id, keyState.keyEpoch);
+        activeGroupEpochRef.current = rotated.epoch;
+      } else {
+        await getGroupEpochKey(group.id, keyState.keyEpoch);
+        activeGroupEpochRef.current = keyState.keyEpoch;
+      }
+
+      const history = await api(`/api/groups/${encodeURIComponent(group.id)}/device-messages`, undefined, 'GET');
+      for (const item of history.messages || []) {
+        try {
+          const text = await decryptGroupPacket({ ...item, groupId: group.id });
+          await saveMessage(`group_${group.id}`, {
+            id: item.id,
+            text,
+            mine: item.sender === meRef.current?.username,
+            sender: item.sender,
+            keyEpoch: item.keyEpoch,
+            createdAt: item.createdAt
+          });
+        } catch (error: any) {
+          console.warn('NOVA group history:', error?.message || error);
+        }
+      }
+      await api(`/api/groups/${encodeURIComponent(group.id)}/device-read`, {}, 'POST');
+    } catch (error: any) {
+      Alert.alert('Grup açılamadı', error.message);
+    }
+  };
+
+  const createGroup = async () => {
+    try {
+      const name = groupName.trim();
+      const members = groupMembers.split(',').map(value => value.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+      if (!name) throw new Error('Grup adı gerekli.');
+      const created = await api('/api/groups', { name, members });
+      setGroupName('');
+      setGroupMembers('');
+      await loadGroups();
+      const group = (await api(`/api/groups/${encodeURIComponent(created.id)}`, undefined, 'GET')).group;
+      await openGroup({ id: created.id, name: group.name, role: group.role, memberCount: group.memberCount });
+    } catch (error: any) {
+      Alert.alert('Grup oluşturulamadı', error.message);
+    }
+  };
+
+  const sendGroupText = async (text: string) => {
+    const group = activeGroupRef.current;
+    if (!group) throw new Error('Önce grup açın.');
+    const epoch = activeGroupEpochRef.current;
+    const key = await getGroupEpochKey(group.id, epoch);
+    const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+    const encrypted = sodium.crypto_secretbox_easy(sodium.from_string(text), nonce, key);
+    const payload = JSON.stringify({ v: 2, epoch, nonce: b64(nonce), ciphertext: b64(encrypted) });
+    const roster = await api(`/api/groups/${encodeURIComponent(group.id)}/devices`, undefined, 'GET');
+    const devices = roster.devices || [];
+    if (!devices.length || devices.some((device: any) => !device.deviceId || !device.publicKey)) {
+      throw new Error('Her grup üyesinin etkin cihaz mesaj anahtarı olmalıdır.');
+    }
+    const plain = sodium.from_string(payload);
+    const envelopes = devices.map((device: any) => ({
+      deviceId: device.deviceId,
+      ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+    }));
+    const result = await api(`/api/groups/${encodeURIComponent(group.id)}/device-messages`, { envelopes });
+    await saveMessage(`group_${group.id}`, {
+      id: result.id,
+      text,
+      mine: true,
+      sender: meRef.current?.username,
+      keyEpoch: result.keyEpoch,
+      createdAt: result.createdAt
+    });
+    setDraft('');
+  };
+
+  useEffect(() => {
+    if (me) void loadGroups();
+    else setGroups([]);
+  }, [me]);
 
   useEffect(() => {
     const acceptLink = (rawUrl: string) => {
@@ -428,16 +874,35 @@ export default function Home() {
       const current = meRef.current;
       const text = draft.trim();
 
-      if (!currentPeer || !current || !text) return;
+      if (!current || !text) return;
+      if (activeGroupRef.current) {
+        await sendGroupText(text);
+        setDraft('');
+        return;
+      }
+      if (!currentPeer) return;
 
-      const encrypted = sodium.crypto_box_seal(
-        sodium.from_string(text),
-        unb64(currentPeer.publicKey)
-      );
-
-      const result = await api('/api/messages', {
+      await ensureDeviceMessageKey();
+      const [recipientDevices, senderDevices] = await Promise.all([
+        api(`/api/users/${encodeURIComponent(currentPeer.username)}/devices`, undefined, 'GET'),
+        api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET')
+      ]);
+      if ([...(recipientDevices.devices || []), ...(senderDevices.devices || [])].some((device: any) => !device.publicKey)) {
+        throw new Error('Gönderenin veya alıcının etkin cihazlarından birinde mesaj anahtarı yok.');
+      }
+      const plain = sodium.from_string(text);
+      const recipientEnvelopes = recipientDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const senderEnvelopes = senderDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const result = await api('/api/messages/device-envelopes', {
         to: currentPeer.username,
-        ciphertext: b64(encrypted)
+        recipientEnvelopes,
+        senderEnvelopes
       });
 
       await saveMessage(currentPeer.username, {
@@ -453,6 +918,111 @@ export default function Home() {
     }
   };
 
+  const sendEncryptedFile = async (
+    uri: string,
+    name: string,
+    mimeType: string,
+    mediaType: 'image' | 'video' | 'document'
+  ) => {
+    const currentPeer = peerRef.current;
+    const current = meRef.current;
+    if (!currentPeer || !current) throw new Error('Önce bir bire bir sohbet açın.');
+    await sodium.ready;
+    await ensureDeviceMessageKey();
+
+    const localFile = new File(uri);
+    if (!localFile.exists || localFile.size <= 0) throw new Error('Dosya okunamadı.');
+    if (localFile.size > 7 * 1024 * 1024) throw new Error('Bu sürümde dosya en fazla 7 MB olabilir.');
+    const clearBytes = await localFile.bytes();
+    const attachmentId = createUuid();
+    const key = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+    const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+    const encrypted = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+      clearBytes, sodium.from_string(attachmentId), null, nonce, key
+    );
+    let uploadedId = '';
+    try {
+      const uploaded = await api('/api/media/encrypted', {
+        id: attachmentId,
+        ciphertext: sodium.to_base64(encrypted, sodium.base64_variants.ORIGINAL),
+        mimeType: mimeType || 'application/octet-stream'
+      });
+      uploadedId = uploaded.id;
+      const [recipientDevices, senderDevices] = await Promise.all([
+        api(`/api/users/${encodeURIComponent(currentPeer.username)}/devices`, undefined, 'GET'),
+        api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET')
+      ]);
+      const allDevices = [...(recipientDevices.devices || []), ...(senderDevices.devices || [])];
+      if (!allDevices.length || allDevices.some((device: any) => !device.publicKey)) {
+        throw new Error('Gönderenin veya alıcının etkin cihazlarından birinde mesaj anahtarı yok.');
+      }
+      const payload = {
+        v: 2, alg: 'xchacha20poly1305-ietf', type: mediaType, attachmentId,
+        key: b64(key), nonce: b64(nonce),
+        mimeType: mimeType || 'application/octet-stream', name: name || 'nova-file'
+      };
+      const plain = sodium.from_string(JSON.stringify(payload));
+      const recipientEnvelopes = recipientDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const senderEnvelopes = senderDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const sent = await api('/api/messages/device-envelopes', {
+        to: currentPeer.username, recipientEnvelopes, senderEnvelopes, attachmentIds: [attachmentId]
+      });
+      await saveMessage(currentPeer.username, {
+        id: sent.id, text: JSON.stringify(payload), mine: true, createdAt: sent.createdAt
+      });
+    } catch (error) {
+      if (uploadedId) {
+        try { await api(`/api/media/encrypted/${encodeURIComponent(uploadedId)}`, {}, 'DELETE'); } catch {}
+      }
+      throw error;
+    } finally {
+      sodium.memzero(key);
+    }
+  };
+
+  const pickMedia = async () => {
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) throw new Error('Medya kitaplığı izni verilmedi.');
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'], allowsEditing: false, quality: 1, videoMaxDuration: 30
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      const file = new File(asset.uri);
+      const mediaType = asset.type === 'video' ? 'video' : 'image';
+      if (mediaType === 'video' && asset.duration && asset.duration > 30000) {
+        throw new Error('Bu sürümde en fazla 30 saniyelik video gönderebilirsiniz.');
+      }
+      await sendEncryptedFile(asset.uri, asset.fileName || file.name, asset.mimeType || file.type || 'application/octet-stream', mediaType);
+    } catch (error: any) {
+      Alert.alert('Medya gönderilemedi', error?.message || 'Dosya seçimi başarısız.');
+    }
+  };
+
+  const pickDocument = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      await sendEncryptedFile(asset.uri, asset.name, asset.mimeType || 'application/octet-stream', 'document');
+    } catch (error: any) {
+      Alert.alert('Belge gönderilemedi', error?.message || 'Dosya seçimi başarısız.');
+    }
+  };
+
+  const pickAttachment = () => Alert.alert('Dosya ekle', 'Paylaşmak istediğiniz içeriği seçin.', [
+    { text: 'Fotoğraf / Video', onPress: () => { void pickMedia(); } },
+    { text: 'Belge', onPress: () => { void pickDocument(); } },
+    { text: 'İptal', style: 'cancel' }
+  ]);
+
   const logout = async () => {
     try {
       await api('/api/logout');
@@ -467,11 +1037,17 @@ export default function Home() {
     meRef.current = null;
     privateRef.current = '';
     peerRef.current = null;
+    activeGroupRef.current = null;
+    activeGroupEpochRef.current = 0;
+    for (const key of groupKeyCache.current.values()) sodium.memzero(key);
+    groupKeyCache.current.clear();
 
     setToken('');
     setMe(null);
     setPrivateKey('');
     setPeer(null);
+    setActiveGroup(null);
+    setGroups([]);
     setMessages([]);
     setPassword('');
   };
@@ -567,6 +1143,20 @@ export default function Home() {
     );
   }
 
+  if (passwordChangeMode) {
+    return (
+      <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <Text style={s.logo}>NOVA</Text>
+        <Text style={s.title}>Şifre değiştir</Text>
+        <Text style={s.body}>Şifreni değiştirmek için hesap açılışında üretilen değişmez güvenlik anahtarını doğrula.</Text>
+        <TextInput style={s.input} placeholder="Güvenlik anahtarı" autoCapitalize="none" autoCorrect={false} value={passwordChangeKey} onChangeText={setPasswordChangeKey} />
+        <TextInput style={s.input} placeholder="Yeni şifre (en az 12 karakter)" secureTextEntry value={passwordChangeNew} onChangeText={setPasswordChangeNew} />
+        <Pressable style={s.button} onPress={() => void changePassword()}><Text style={s.buttonText}>Şifreyi değiştir</Text></Pressable>
+        <Pressable onPress={() => setPasswordChangeMode(false)}><Text style={s.note}>İptal</Text></Pressable>
+      </KeyboardAvoidingView>
+    );
+  }
+
   return (
     <KeyboardAvoidingView
       style={s.root}
@@ -577,9 +1167,10 @@ export default function Home() {
           <Text style={s.logo}>NOVA</Text>
           <Text style={s.small}>@{me.username}</Text>
         </View>
-        <Pressable onPress={logout}>
-          <Text style={s.logout}>Çıkış</Text>
-        </Pressable>
+        <View>
+          <Pressable onPress={() => setPasswordChangeMode(true)}><Text style={s.logout}>Şifre değiştir</Text></Pressable>
+          <Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable>
+        </View>
       </View>
 
       <View style={s.shareRow}>
@@ -592,6 +1183,39 @@ export default function Home() {
           <Text style={s.link}>Bağlantıyı paylaş</Text>
         </Pressable>
       </View>
+
+      <View style={s.groupCreate}>
+        <TextInput
+          style={[s.input, { marginBottom: 6 }]}
+          placeholder="Yeni grup adı"
+          value={groupName}
+          onChangeText={setGroupName}
+        />
+        <TextInput
+          style={[s.input, { marginBottom: 6 }]}
+          placeholder="Üye kullanıcı adları (virgülle)"
+          value={groupMembers}
+          onChangeText={setGroupMembers}
+          autoCapitalize="none"
+        />
+        <Pressable style={s.groupCreateButton} onPress={createGroup}>
+          <Text style={s.buttonText}>Grup oluştur</Text>
+        </Pressable>
+      </View>
+
+      {groups.length > 0 && (
+        <ScrollView horizontal style={s.groupList} contentContainerStyle={{ gap: 8 }}>
+          {groups.map(group => (
+            <Pressable
+              key={group.id}
+              style={[s.groupChip, activeGroup?.id === group.id && s.groupChipActive]}
+              onPress={() => { void openGroup(group); }}
+            >
+              <Text style={s.groupChipText}>{group.name}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
 
       <View style={s.searchRow}>
         <TextInput
@@ -606,24 +1230,34 @@ export default function Home() {
         </Pressable>
       </View>
 
-      {peer ? (
+      {peer || activeGroup ? (
         <>
-          <Text style={s.heading}>@{peer.username}</Text>
+          <Text style={s.heading}>{peer ? '@' + peer.username : activeGroup?.name}</Text>
           <ScrollView
             style={s.chat}
             contentContainerStyle={{ paddingBottom: 12 }}
           >
-            {messages.map(item => (
-              <View
-                key={item.id}
-                style={[s.bubble, item.mine ? s.mine : s.theirs]}
-              >
-                <Text style={s.messageText}>{item.text}</Text>
-              </View>
-            ))}
+            {messages.map(item => {
+              const media = parseMediaPayload(item.text);
+              const legacyMedia = !media && isLegacyMediaPayload(item.text);
+              return (
+                <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}>
+                  {media
+                    ? <MediaBubble payload={media} token={token} />
+                    : legacyMedia
+                      ? <Text style={s.mediaHint}>Bu eski medya biçimi web istemcisinde açılabilir.</Text>
+                      : <Text style={s.messageText}>{item.text}</Text>}
+                </View>
+              );
+            })}
           </ScrollView>
 
           <View style={s.sendRow}>
+            {!activeGroup && (
+              <Pressable style={s.smallButton} onPress={pickAttachment}>
+                <Text style={s.buttonText}>＋</Text>
+              </Pressable>
+            )}
             <TextInput
               style={[s.input, { flex: 1, marginBottom: 0 }]}
               placeholder="Mesaj yaz"
@@ -638,7 +1272,7 @@ export default function Home() {
         </>
       ) : (
         <View style={s.empty}>
-          <Text style={s.body}>Sohbet başlatmak için kullanıcı adını yaz.</Text>
+          <Text style={s.body}>Bir kullanıcıyla sohbet açın veya yukarıdan bir grup seçin.</Text>
         </View>
       )}
 
@@ -731,6 +1365,12 @@ const s = StyleSheet.create({
     paddingVertical: 12
   },
   link: { color: '#5268ee', fontWeight: '700' },
+  groupCreate: { marginBottom: 10 },
+  groupCreateButton: { backgroundColor: '#6576e9', padding: 11, borderRadius: 10, alignItems: 'center', marginBottom: 6 },
+  groupList: { maxHeight: 44, marginBottom: 8 },
+  groupChip: { backgroundColor: '#e6e9f3', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18 },
+  groupChipActive: { backgroundColor: '#5268ee' },
+  groupChipText: { color: '#26304d', fontWeight: '700' },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   smallButton: {
     backgroundColor: '#5268ee',
@@ -759,6 +1399,11 @@ const s = StyleSheet.create({
   },
   mine: { alignSelf: 'flex-end', backgroundColor: '#dce2ff' },
   theirs: { alignSelf: 'flex-start', backgroundColor: '#fff' },
+  mediaHint: { color: '#687086', padding: 10, fontSize: 12 },
+  mediaError: { color: '#a12c2c', padding: 10, fontSize: 12 },
+  mediaImage: { width: 240, height: 240, borderRadius: 10, backgroundColor: '#e9edf5' },
+  mediaOpen: { padding: 12, borderRadius: 9, backgroundColor: '#e5eafa' },
+  mediaOpenText: { color: '#5268ee', fontWeight: '700' },
   messageText: { color: '#202438', fontSize: 15 },
   sendRow: {
     flexDirection: 'row',

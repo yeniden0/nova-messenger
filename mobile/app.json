@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "NOVA Messenger",
+    "slug": "nova-messenger",
+    "scheme": "nova",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {},
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-file-system",
+        {
+          "supportsOpeningDocumentsInPlace": true,
+          "enableFileSharing": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NOVA fotoğraf ve videoları şifreleyerek sohbetlerde paylaşmak için medya kitaplığınıza erişir.",
+          "microphonePermission": false
+        }
+      ]
+    ]
+  }
+}

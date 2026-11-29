@@ -157,8 +157,20 @@ The feature branch now also implements the first end-to-end server/client path f
 
 ### Remaining limitations
 
-- The native Expo mobile client has not yet been updated to generate, store or use device message keys. Until it is, a user with an active mobile device lacking a key cannot send through the new device-envelope path; the server rejects the send rather than silently omitting that device.
+- The Expo client now generates and stores device message keys in SecureStore and uses per-device envelopes for direct messages. Web and Expo also share the XChaCha20-Poly1305 v2 media format. CI type-checking is configured, but native builds and physical-device interoperability remain unverified.
 - New devices do not automatically receive historical device-envelope messages created before they enrolled. No server-side re-encryption or plaintext backup is provided.
 - The old pairing protocol still transfers the shared account private key for legacy-message compatibility. Device message keys are distinct, but this does not yet give full account-key isolation.
 - The protocol uses libsodium sealed boxes; it is not Signal Protocol and has no Double Ratchet or forward secrecy.
+- New web/Expo media payloads use XChaCha20-Poly1305 AEAD with the attachment UUID as additional authenticated data. Media keys and nonces are carried only inside per-device envelopes; the server stores opaque ciphertext and checks device-specific access.
 - Real two-physical-device browser/mobile tests and independent security review remain required.
+- The legacy direct-message endpoint now returns HTTP 426 when either participant has an active enrolled device key. Legacy group routes still require a separate migration policy.
+
+
+## 11. Expo and encrypted-media implementation increment
+
+- An Expo SDK 58 project shell now exists under `mobile/`, including package/app configuration, SecureStore, AsyncStorage, image/document/file pickers and TypeScript CI validation.
+- Native login, registration and recovery now create device-bound sessions. Password vault v2 uses libsodium Argon2id plus secretbox; web reads both v1 PBKDF2 and v2 Argon2id vaults. A fresh native installation of an older v1 account requires the account recovery key to migrate its vault.
+- Expo sends and receives direct messages through per-device sealed-box envelopes and can read legacy account-key messages through the compatibility path.
+- Web and Expo media payload v2 uses XChaCha20-Poly1305 AEAD. Web retains read compatibility for earlier AES-GCM v1 media; native v1 media reading is not implemented.
+- Media is uploaded once as opaque ciphertext in PostgreSQL BYTEA for this prototype. Production object storage, quota/retention policy, streaming uploads, physical-device tests and independent review remain required.
+- Web and Expo group key distribution and group-message fanout now use per-device envelopes. Group membership changes, device enrollment and device revocation force a new group epoch; removed devices/members lose server-side group envelopes. Group media, pairing migration and encrypted history transfer remain outstanding.

@@ -7,7 +7,7 @@ NOVA; telefon numarası ve e-posta olmadan, kullanıcı adı ve parola ile çal�
 
 Bu depoda iki istemci yolu bulunur: kökteki `index.html` Railway servisinin sunduğu tarayıcı arayüzüdür; `mobile/index.tsx` ise Expo / React Native istemci kodudur. Kök `package.json` ve `server.js` sunucu çalışma alanıdır. Bu nedenle kök sunucu paketini kurmak tek başına iOS/Android uygulaması derlemez. Mobil istemci için ayrıca Expo yapılandırması ve mobil bağımlılıkları gerekir.
 
-**Üretim ve geliştirme ayrımı:** `feature/whatsapp-parity` dalındaki geliştirmeler PR #2 üzerinden incelenir. Bu dalın testlerinin başarılı olması, değişikliklerin üretime alındığı anlamına gelmez. Canlı Railway sürümü ayrı bir dağıtımdır; PR birleştirilmeden ve dağıtım yapılmadan canlı sistemin özellikleri değişmez.
+**Üretim ve geliştirme ayrımı:** `feature/whatsapp-parity` temel geliştirme dalıdır. Cihaz bazlı web medya geliştirmesi `feature/media-e2ee-foundation` dalında PR #3 üzerinden incelenir. PR #2 veya PR #3'ün testlerinin başarılı olması, değişikliklerin üretime alındığı anlamına gelmez. Canlı Railway sürümü ayrı bir dağıtımdır; PR birleştirilmeden ve dağıtım yapılmadan canlı sistemin özellikleri değişmez.
 
 **Tarayıcı anahtar kasası:** Web istemcisi hesap özel anahtarını IndexedDB içinde, dışa aktarılamayan Web Crypto AES-GCM anahtarıyla şifrelenmiş biçimde saklar. Bu, özel anahtarın doğrudan `localStorage` içinde düz metin tutulmasına göre daha iyi bir yerel saklama katmanıdır; ancak işletim sistemi güvenli donanım kasası (Secure Enclave / Android Keystore) garantisi değildir. Aynı sayfada çalışan kötü amaçlı JavaScript/XSS, uygulamanın anahtarı kullanmasını sağlayabilir. Web oturum belirteci ayrıca `localStorage` içinde tutulur.
 
@@ -142,12 +142,10 @@ API: `POST /api/devices/pairing`, `GET /api/devices/pairing/pending`, `POST /api
 Web istemcisinde QR kod üretme/tarama (tarayıcı desteklemiyorsa manuel kod), yeni cihazda geçici cihaz anahtarı oluşturma ve mevcut cihazdan hesap özel anahtarını sealed-box zarfıyla aktarma akışı bağlanmıştır. Bu akışın gerçek iki fiziksel cihaz üzerinde testi ayrıca yapılmalıdır. Eşleştirme, hesap özel anahtarını cihaza aktarır; dolayısıyla tek başına cihaz bazlı anahtar izolasyonu sağlamaz.
 
 
-### Cihaz başına kriptografik kimlik — geçiş tasarımı
+### Cihaz bazlı doğrudan mesajlar ve medya
 
-Cihaz başına bağımsız mesaj anahtarına geçiş için henüz uygulanmamış, geriye uyumlu tasarım ve test/rollout planı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md). Bu belge mevcut eşleştirme anahtarını mesaj anahtarı olarak yeniden kullanmayı özellikle yasaklar; yeni protokol üretime alınmış değildir.
+`feature/media-e2ee-foundation` dalında web ve Expo istemcileri bire bir mesajları etkin gönderici/alıcı cihazlarının her biri için ayrı sealed-box zarflarıyla gönderir. Mesaj ve medya anahtarları istemcide oluşturulur; sunucu yalnızca şifreli zarfları saklar. Fotoğraf, video ve belgeler istemcide libsodium XChaCha20-Poly1305 ile şifrelenir; ek kimliği AEAD ek doğrulama verisi (AAD) olarak bağlanır. Medya indirme, isteği yapan cihaz için ilgili mesaj zarfının bulunmasını gerektirir. Etkin cihazlardan herhangi birinde mesaj anahtarı yoksa gönderim reddedilir; cihaz sessizce atlanmaz.
 
+Expo proje yapılandırması ve cihaz bazlı mesaj/medya akışı eklendi; gerçek iOS/Android derlemesi ve fiziksel cihaz testleri henüz tamamlanmış sayılmaz. Yeni cihazlar, katılmadan önce gönderilmiş cihaz-zarfı mesajlarının geçmişine otomatik erişemez. Grup mesajları web ve Expo istemcilerinde artık cihaz bazlı grup anahtar zarfları kullanır; grup medyası henüz bu geçişe dahil değildir. Medya baytları şimdilik PostgreSQL `BYTEA` içinde tutulur; bu üretim ölçeğinde nesne depolama çözümü değildir. Ayrıntılar: [cihaz anahtarı geçişi](docs/DEVICE_CRYPTO_MIGRATION.md) ve [şifreli medya aktarımı](docs/MEDIA_E2EE.md).
 
-**Cihaz anahtarı geçişi:** İlk sunucu temeli eklendi: cihaz başına ayrı mesaj açık anahtarı kaydı ve etkin cihaz anahtarı sorgulama API'leri. Bu henüz mesajları cihaz bazında şifrelemez; istemci anahtar üretimi ve mesaj başına cihaz zarfları sonraki aşamalardır. Ayrıntı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md).
-
-
-**Cihaz bazlı doğrudan mesajlar:** Web istemcisi artık etkin her gönderici ve alıcı cihazı için ayrı sealed-box zarfı oluşturur. Sunucu tam cihaz zarfı kapsamını doğrular, her cihaz için ayrı saklar ve teslim onayını cihaz bazında takip eder. Etkin cihazlardan herhangi birinde mesaj anahtarı yoksa gönderim reddedilir; cihaz sessizce atlanmaz. Expo mobil istemcisi henüz bu protokole geçirilmediğinden mobil cihazlarda uçtan uca test tamamlanmamıştır. Yeni cihazlar, katılmadan önce gönderilmiş cihaz-zarfı mesajlarının geçmişine otomatik erişemez. Ayrıntılar: [cihaz anahtarı geçiş tasarımı](docs/DEVICE_CRYPTO_MIGRATION.md).
+Bu sealed-box mimarisi Signal Protocol değildir; Double Ratchet, forward secrecy veya post-compromise security sağlamaz. CI testleri, fiziksel cihaz doğrulaması ve bağımsız güvenlik incelemesi tamamlanmadan üretim güvenlik iddiası yapılmamalıdır.
