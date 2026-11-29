@@ -112,7 +112,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     { name: 'AES-GCM', iv: mediaIv, additionalData: new TextEncoder().encode(randomUUID()) },
     mediaKey,
     Buffer.from(recipientDownload.body.ciphertext, 'base64')
-  ), 'attachment UUID is authenticated as AAD');
+  ));
 
   const senderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, sender.token);
   assert.equal(senderDownload.status, 200, 'sender device self-envelope permits download');
