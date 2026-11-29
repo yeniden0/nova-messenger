@@ -654,11 +654,6 @@ export default function Home() {
     }
   };
 
-  useEffect(() => {
-    if (me) void loadGroups();
-    else setGroups([]);
-  }, [me]);
-
   const loadGroups = async () => {
     try {
       const result = await api('/api/groups', undefined, 'GET');
@@ -806,6 +801,11 @@ export default function Home() {
     });
     setDraft('');
   };
+
+  useEffect(() => {
+    if (me) void loadGroups();
+    else setGroups([]);
+  }, [me]);
 
   useEffect(() => {
     const acceptLink = (rawUrl: string) => {
