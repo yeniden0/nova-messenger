@@ -60,10 +60,11 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     assert.equal(response.status, 201, JSON.stringify(responseBody));
     const body = responseBody;
     const token = body.token;
-    const key = randomBytes(32).toString('base64url');
+    const deviceMessageKeyPair = sodium.crypto_box_keypair();
+    const key = sodium.to_base64(deviceMessageKeyPair.publicKey, sodium.base64_variants.URLSAFE_NO_PADDING);
     const enrolled = await api('/api/devices/me/message-key', token, 'PUT', { publicKey: key });
     assert.equal(enrolled.status, 200);
-    return { username, token, deviceId, password, recoveryKey };
+    return { username, token, deviceId, password, recoveryKey, deviceMessageKeyPair };
   }
   async function api(path, token, method = 'GET', body) {
     const response = await fetch(`${base}${path}`, {
@@ -95,13 +96,53 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.equal(uploaded.status, 201, 'authenticated device can upload encrypted opaque bytes');
   assert.equal(uploaded.body.byteSize, Buffer.from(opaqueCiphertext, 'base64').length);
 
+  const mediaPayload = JSON.stringify({
+    v: 2,
+    alg: 'xchacha20poly1305-ietf',
+    type: 'image',
+    attachmentId: mediaId,
+    key: sodium.to_base64(mediaKey, sodium.base64_variants.URLSAFE_NO_PADDING),
+    nonce: sodium.to_base64(mediaNonce, sodium.base64_variants.URLSAFE_NO_PADDING),
+    mimeType: 'application/octet-stream',
+    name: 'fixture.bin'
+  });
+  const sealedPayload = sodium.from_string(mediaPayload);
   const sent = await api('/api/messages/device-envelopes', sender.token, 'POST', {
     to: recipient.username,
-    recipientEnvelopes: [{ deviceId: recipient.deviceId, ciphertext: randomBytes(64).toString('base64') }],
-    senderEnvelopes: [{ deviceId: sender.deviceId, ciphertext: randomBytes(64).toString('base64') }],
+    recipientEnvelopes: [{
+      deviceId: recipient.deviceId,
+      ciphertext: sodium.to_base64(sodium.crypto_box_seal(sealedPayload, recipient.deviceMessageKeyPair.publicKey), sodium.base64_variants.ORIGINAL)
+    }],
+    senderEnvelopes: [{
+      deviceId: sender.deviceId,
+      ciphertext: sodium.to_base64(sodium.crypto_box_seal(sealedPayload, sender.deviceMessageKeyPair.publicKey), sodium.base64_variants.ORIGINAL)
+    }],
     attachmentIds: [uploaded.body.id]
   });
   assert.equal(sent.status, 201, 'attachment reference and all device envelopes commit together');
+
+  const recipientHistory = await api(`/api/conversations/${sender.username}/messages`, recipient.token);
+  const recipientMessage = (recipientHistory.body.messages || []).find(item => item.id === sent.body.id);
+  assert.ok(recipientMessage?.deviceEnvelope, 'recipient history returns its device-specific sealed envelope');
+  const openedRecipientPayload = sodium.crypto_box_seal_open(
+    sodium.from_base64(recipientMessage.ciphertext, sodium.base64_variants.ORIGINAL),
+    recipient.deviceMessageKeyPair.publicKey,
+    recipient.deviceMessageKeyPair.privateKey
+  );
+  assert.ok(openedRecipientPayload, 'recipient device can open its sealed envelope');
+  const deliveredPayload = JSON.parse(sodium.to_string(openedRecipientPayload));
+  assert.equal(deliveredPayload.attachmentId, mediaId);
+  assert.equal(deliveredPayload.v, 2);
+
+  const senderHistory = await api(`/api/conversations/${recipient.username}/messages`, sender.token);
+  const senderMessage = (senderHistory.body.messages || []).find(item => item.id === sent.body.id);
+  assert.ok(senderMessage?.deviceEnvelope, 'sender history returns its own-device envelope');
+  const openedSenderPayload = sodium.crypto_box_seal_open(
+    sodium.from_base64(senderMessage.ciphertext, sodium.base64_variants.ORIGINAL),
+    sender.deviceMessageKeyPair.publicKey,
+    sender.deviceMessageKeyPair.privateKey
+  );
+  assert.ok(openedSenderPayload, 'sender device can open its self-envelope');
   const legacyDowngrade = await api('/api/messages', sender.token, 'POST', {
     to: recipient.username,
     ciphertext: randomBytes(64).toString('base64')
@@ -113,7 +154,12 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.equal(recipientDownload.body.ciphertext, opaqueCiphertext, 'server returns exact ciphertext without decrypting it');
   assert.equal(recipientDownload.body.mimeType, 'application/octet-stream');
   const recovered = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-    'uint8array', sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), mediaAad, null, mediaNonce, mediaKey
+    'uint8array',
+    sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL),
+    sodium.from_string(deliveredPayload.attachmentId),
+    null,
+    sodium.from_base64(deliveredPayload.nonce, sodium.base64_variants.URLSAFE_NO_PADDING),
+    sodium.from_base64(deliveredPayload.key, sodium.base64_variants.URLSAFE_NO_PADDING)
   );
   assert.deepEqual(Buffer.from(recovered), clearFixture, 'authorized client can authenticate and decrypt the downloaded bytes');
   assert.throws(() => sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
