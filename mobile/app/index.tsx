@@ -33,6 +33,15 @@ const parseMediaPayload = (text: string) => {
   }
 };
 
+const isLegacyMediaPayload = (text: string) => {
+  try {
+    const value = JSON.parse(text);
+    return value?.v === 1 && value?.attachmentId && value?.iv && value?.key;
+  } catch {
+    return false;
+  }
+};
+
 function MediaBubble({ payload, token }: { payload: any; token: string }) {
   const [uri, setUri] = useState('');
   const [loading, setLoading] = useState(true);
@@ -969,9 +978,14 @@ export default function Home() {
           >
             {messages.map(item => {
               const media = parseMediaPayload(item.text);
+              const legacyMedia = !media && isLegacyMediaPayload(item.text);
               return (
                 <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}>
-                  {media ? <MediaBubble payload={media} token={token} /> : <Text style={s.messageText}>{item.text}</Text>}
+                  {media
+                    ? <MediaBubble payload={media} token={token} />
+                    : legacyMedia
+                      ? <Text style={s.mediaHint}>Bu eski medya biçimi web istemcisinde açılabilir.</Text>
+                      : <Text style={s.messageText}>{item.text}</Text>}
                 </View>
               );
             })}
