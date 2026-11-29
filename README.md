@@ -7,7 +7,7 @@ NOVA; telefon numarası ve e-posta olmadan, kullanıcı adı ve parola ile çal�
 
 Bu depoda iki istemci yolu bulunur: kökteki `index.html` Railway servisinin sunduğu tarayıcı arayüzüdür; `mobile/index.tsx` ise Expo / React Native istemci kodudur. Kök `package.json` ve `server.js` sunucu çalışma alanıdır. Bu nedenle kök sunucu paketini kurmak tek başına iOS/Android uygulaması derlemez. Mobil istemci için ayrıca Expo yapılandırması ve mobil bağımlılıkları gerekir.
 
-**Üretim ve geliştirme ayrımı:** `feature/whatsapp-parity` dalındaki geliştirmeler PR #2 üzerinden incelenir. Bu dalın testlerinin başarılı olması, değişikliklerin üretime alındığı anlamına gelmez. Canlı Railway sürümü ayrı bir dağıtımdır; PR birleştirilmeden ve dağıtım yapılmadan canlı sistemin özellikleri değişmez.
+**Üretim ve geliştirme ayrımı:** `feature/whatsapp-parity` temel geliştirme dalıdır. Cihaz bazlı web medya geliştirmesi `feature/media-e2ee-foundation` dalında PR #3 üzerinden incelenir. PR #2 veya PR #3'ün testlerinin başarılı olması, değişikliklerin üretime alındığı anlamına gelmez. Canlı Railway sürümü ayrı bir dağıtımdır; PR birleştirilmeden ve dağıtım yapılmadan canlı sistemin özellikleri değişmez.
 
 **Tarayıcı anahtar kasası:** Web istemcisi hesap özel anahtarını IndexedDB içinde, dışa aktarılamayan Web Crypto AES-GCM anahtarıyla şifrelenmiş biçimde saklar. Bu, özel anahtarın doğrudan `localStorage` içinde düz metin tutulmasına göre daha iyi bir yerel saklama katmanıdır; ancak işletim sistemi güvenli donanım kasası (Secure Enclave / Android Keystore) garantisi değildir. Aynı sayfada çalışan kötü amaçlı JavaScript/XSS, uygulamanın anahtarı kullanmasını sağlayabilir. Web oturum belirteci ayrıca `localStorage` içinde tutulur.
 
