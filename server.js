@@ -29,6 +29,21 @@ const publicKeySchema = z.string().min(40).max(5000);
 const encryptedVaultSchema = z.string().min(40).max(10000);
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+async function loadGroupDeviceRoster(queryable, groupId) {
+  const result = await queryable.query(`
+    SELECT gm.user_id AS "userId",u.username,d.id AS "deviceId",
+           d.message_public_key AS "publicKey"
+    FROM group_members gm
+    JOIN users u ON u.id=gm.user_id
+    LEFT JOIN devices d ON d.user_id=gm.user_id
+      AND d.revoked_at IS NULL AND d.pairing_token_hash IS NULL
+    WHERE gm.group_id=$1
+    ORDER BY u.username,d.created_at
+  `, [groupId]);
+  return result.rows;
+}
+
+
 app.set('trust proxy', 1);
 // API responses must never be served from stale browser caches (especially on mobile Safari).
 app.set('etag', false);
