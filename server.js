@@ -443,11 +443,11 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
     // Serialize sending against member additions/removals so envelopes match the committed roster.
     const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
-    const groupState=await client.query('SELECT key_rotation_required AS "rotationRequired",key_epoch AS "keyEpoch" FROM chat_groups WHERE id=$1',[req.params.id]);
-    if(groupState.rows[0].rotationRequired){await client.query('ROLLBACK');return res.status(409).json({error:'Grup üyeliği değişti. Yeni mesajlardan önce grup şifreleme anahtarı yenilenmeli.'});}
     const roster=await client.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
     members=roster.rows;
     if(!members.some(m=>m.id===req.user.id)){await client.query('ROLLBACK');return res.status(403).json({error:'Bu gruba mesaj gönderme yetkiniz yok.'});}
+    const groupState=await client.query('SELECT key_rotation_required AS "rotationRequired",key_epoch AS "keyEpoch" FROM chat_groups WHERE id=$1',[req.params.id]);
+    if(groupState.rows[0].rotationRequired){await client.query('ROLLBACK');return res.status(409).json({error:'Grup üyeliği değişti. Yeni mesajlardan önce grup şifreleme anahtarı yenilenmeli.'});}
     const expected=new Map(members.map(m=>[m.username,m.id]));
     const normalized=data.envelopes.map(e=>({username:e.username.toLowerCase(),ciphertext:e.ciphertext}));
     const supplied=new Map(normalized.map(e=>[e.username,e.ciphertext]));
