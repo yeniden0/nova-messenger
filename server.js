@@ -367,6 +367,16 @@ app.post('/api/groups/:id/members', auth, asyncRoute(async(req,res)=>{
   await db.query("INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT DO NOTHING",[req.params.id,user.rows[0].id]);
   res.status(201).json({member:user.rows[0]});
 }));
+app.patch('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>{
+  const name=usernameSchema.parse(req.params.username).toLowerCase();
+  const data=z.object({role:z.enum(['admin','member'])}).parse(req.body);
+  const admin=await db.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+  if(!admin.rowCount)return res.status(403).json({error:'Yalnızca grup yöneticisi rol değiştirebilir.'});
+  const target=await db.query('SELECT u.id FROM users u JOIN group_members gm ON gm.user_id=u.id WHERE gm.group_id=$1 AND u.username=$2',[req.params.id,name]);
+  if(!target.rowCount)return res.status(404).json({error:'Grup üyesi bulunamadı.'});
+  await db.query('UPDATE group_members SET role=$3 WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id,data.role]);
+  res.json({ok:true,username:name,role:data.role});
+}));
 app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>{
   const name=usernameSchema.parse(req.params.username).toLowerCase();
   const target=await db.query('SELECT id FROM users WHERE username=$1',[name]);
