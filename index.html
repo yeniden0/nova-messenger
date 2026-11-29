@@ -278,7 +278,7 @@ async function openGroup(id){
   let keyState=await api('/groups/'+encodeURIComponent(id)+'/device-keys/current',undefined,'GET');
   if(keyState.rotationRequired){
    if(detail.group.role!=='admin')throw Error('Grup yöneticisinin yeni şifreleme anahtarını dağıtması bekleniyor.');
-   const rotated=await rotateGroupKey(id,activeGroupMembers,keyState.keyEpoch);activeGroupKey=rotated.key;activeGroupKeyEpoch=rotated.epoch;keyState={keyEpoch:rotated.epoch,rotationRequired:false};
+   const rotated=await rotateGroupKey(id,keyState.keyEpoch);activeGroupKey=rotated.key;activeGroupKeyEpoch=rotated.epoch;keyState={keyEpoch:rotated.epoch,rotationRequired:false};
   }else if(keyState.ciphertext){
    activeGroupKey=await getGroupEpochKey(id,keyState.keyEpoch);activeGroupKeyEpoch=keyState.keyEpoch;
   }else throw Error('Bu grup için şifreleme anahtarı bulunamadı.');
