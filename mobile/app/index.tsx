@@ -450,7 +450,7 @@ export default function Home() {
       const latest = list.slice(-5000);
       await writeHistory(other, latest);
 
-      if (peerRef.current?.username === other) setMessages(latest);
+      if (peerRef.current?.username === other || (activeGroupRef.current && `group_${activeGroupRef.current.id}` === other)) setMessages(latest);
     }
   };
 
@@ -702,6 +702,8 @@ export default function Home() {
       }
 
       peerRef.current = user;
+      activeGroupRef.current = null;
+      setActiveGroup(null);
       setPeer(user);
       setTarget(user.username);
 
@@ -723,6 +725,76 @@ export default function Home() {
       await syncPending();
     } catch (error: any) {
       Alert.alert('NOVA', error.message);
+    }
+  };
+
+  const loadGroups = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const result = await api('/api/groups', undefined, 'GET');
+      setGroups(result.groups || []);
+    } catch (error: any) {
+      console.warn('NOVA groups:', error?.message || error);
+    }
+  }, [api]);
+
+  const createGroup = async () => {
+    try {
+      const name = groupNameDraft.trim();
+      if (name.length < 2) throw new Error('Grup adı en az 2 karakter olmalı.');
+      const members = groupMembersDraft.split(/[\\s,;]+/).map(value => value.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+      const result = await api('/api/groups', { name, members });
+      setGroupNameDraft('');
+      setGroupMembersDraft('');
+      await loadGroups();
+      await openGroup(result.id);
+    } catch (error: any) {
+      Alert.alert('Grup oluşturulamadı', error?.message || 'İşlem başarısız.');
+    }
+  };
+
+  const openGroup = async (groupId: string) => {
+    try {
+      const detail = await api(`/api/groups/${encodeURIComponent(groupId)}`, undefined, 'GET');
+      const group: ActiveGroup = { ...detail.group, members: detail.members || [] };
+      activeGroupRef.current = group;
+      setActiveGroup(group);
+      peerRef.current = null;
+      setPeer(null);
+      setTarget('');
+
+      let keyState = await api(`/api/groups/${encodeURIComponent(groupId)}/device-keys/current`, undefined, 'GET');
+      if (keyState.rotationRequired) {
+        if (group.role !== 'admin') throw new Error('Grup yöneticisinin tüm etkin cihazlara yeni grup anahtarı dağıtması bekleniyor.');
+        const rotated = await rotateGroupKey(group, Number(keyState.keyEpoch || 0));
+        keyState = { keyEpoch: rotated.epoch, rotationRequired: false, ciphertext: null };
+      } else if (keyState.ciphertext) {
+        await getGroupEpochKey(groupId, Number(keyState.keyEpoch));
+      } else {
+        throw new Error('Bu cihaz için grup anahtarı bulunamadı.');
+      }
+
+      const remote = await api(`/api/groups/${encodeURIComponent(groupId)}/device-messages`, undefined, 'GET');
+      const historyKey = `group_${groupId}`;
+      for (const item of remote.messages || []) {
+        try {
+          const text = await decryptGroupEnvelope(groupId, item);
+          await saveMessage(historyKey, {
+            id: item.id,
+            text,
+            mine: !!item.mine,
+            createdAt: item.createdAt,
+            sender: item.sender,
+            keyEpoch: item.keyEpoch
+          });
+        } catch (error: any) {
+          console.warn('NOVA group history:', error?.message || error);
+        }
+      }
+      setMessages(await readHistory(historyKey));
+      await api(`/api/groups/${encodeURIComponent(groupId)}/read`, {}, 'POST');
+    } catch (error: any) {
+      Alert.alert('Grup açılamadı', error?.message || 'İşlem başarısız.');
     }
   };
 
