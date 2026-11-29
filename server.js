@@ -102,6 +102,7 @@ async function init() {
       PRIMARY KEY(message_id,device_id)
     );
     CREATE INDEX IF NOT EXISTS message_device_envelopes_device_idx ON message_device_envelopes(device_id,created_at);
+    ALTER TABLE message_device_envelopes ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
 
     CREATE UNIQUE INDEX IF NOT EXISTS devices_pairing_token_idx ON devices(pairing_token_hash) WHERE pairing_token_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS devices_user_active_idx ON devices(user_id,last_seen_at DESC) WHERE revoked_at IS NULL;
@@ -337,6 +338,7 @@ app.delete('/api/devices/:id',auth,asyncRoute(async(req,res)=>{
   const removed=await client.query('UPDATE devices SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL RETURNING id',[req.params.id,req.user.id]);
   if(!removed.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Aktif cihaz bulunamadı.'});}
   await client.query('DELETE FROM sessions WHERE device_id=$1',[req.params.id]);
+  await client.query('DELETE FROM message_device_envelopes WHERE device_id=$1',[req.params.id]);
   await client.query('COMMIT');
   const socketsForUser=sockets.get(req.user.id);const old=socketsForUser?.get(req.params.id);if(old)old.close(4001,'Device revoked');socketsForUser?.delete(req.params.id);
   res.json({ok:true});
