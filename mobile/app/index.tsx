@@ -49,14 +49,15 @@ function MediaBubble({ payload, token }: { payload: any; token: string }) {
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || 'Şifreli medya indirilemedi.');
         const ciphertext = sodium.from_base64(data.ciphertext, sodium.base64_variants.ORIGINAL);
-        const clear = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-          null,
-          ciphertext,
-          sodium.from_string(payload.attachmentId),
-          null,
-          unb64(payload.nonce),
-          unb64(payload.key)
-        );
+        const mediaKey = unb64(payload.key);
+        let clear: Uint8Array;
+        try {
+          clear = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+            null, ciphertext, sodium.from_string(payload.attachmentId), null, unb64(payload.nonce), mediaKey
+          );
+        } finally {
+          sodium.memzero(mediaKey);
+        }
         const safeName = String(payload.name || 'nova-file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
         const file = new File(Paths.cache, `${payload.attachmentId}-${safeName}`);
         if (file.exists) file.delete();
