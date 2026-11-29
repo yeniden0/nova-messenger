@@ -117,6 +117,7 @@ async function init() {
       sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS key_epoch INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE IF NOT EXISTS group_message_envelopes (
       message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
       recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -454,7 +455,7 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
       await client.query('ROLLBACK');
       return res.status(400).json({error:'Her grup üyesi için tam olarak bir ayrı şifreli mesaj zarfı gereklidir.'});
     }
-    const inserted=await client.query('INSERT INTO group_messages(id,group_id,sender_id) VALUES($1,$2,$3) RETURNING created_at',[id,req.params.id,req.user.id]);
+    const inserted=await client.query('INSERT INTO group_messages(id,group_id,sender_id,key_epoch) VALUES($1,$2,$3,$4) RETURNING created_at',[id,req.params.id,req.user.id,groupState.rows[0].keyEpoch]);
     createdAt=inserted.rows[0].created_at;
     for(const [username,userId] of expected)await client.query('INSERT INTO group_message_envelopes(message_id,recipient_id,ciphertext) VALUES($1,$2,$3)',[id,userId,supplied.get(username)]);
     await client.query('COMMIT');
@@ -526,7 +527,7 @@ app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
 }));
 
 app.get('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
-  const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
+  const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",gm.key_epoch AS "keyEpoch",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
     FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
     JOIN group_message_envelopes e ON e.message_id=gm.id AND e.recipient_id=$2
     JOIN users u ON u.id=gm.sender_id
