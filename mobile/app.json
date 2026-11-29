@@ -11,7 +11,21 @@
     },
     "android": {},
     "plugins": [
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-file-system",
+        {
+          "supportsOpeningDocumentsInPlace": true,
+          "enableFileSharing": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NOVA fotoğraf ve videoları şifreleyerek sohbetlerde paylaşmak için medya kitaplığınıza erişir.",
+          "microphonePermission": false
+        }
+      ]
     ]
   }
 }
