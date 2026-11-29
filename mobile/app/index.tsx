@@ -426,6 +426,23 @@ export default function Home() {
       try {
         const packet = JSON.parse(String(event.data));
         if (packet.type === 'message') void receivePacket(packet);
+        if (packet.type === 'group_device_message') {
+          void (async () => {
+            try {
+              const text = await decryptGroupPacket(packet);
+              await saveMessage(`group_${packet.groupId}`, {
+                id: packet.id,
+                text,
+                mine: packet.from === meRef.current?.username,
+                sender: packet.from,
+                keyEpoch: packet.keyEpoch,
+                createdAt: packet.createdAt
+              });
+            } catch (error: any) {
+              console.warn('NOVA group message:', error?.message || error);
+            }
+          })();
+        }
       } catch (error) {
         console.warn('NOVA socket packet:', error);
       }
@@ -636,6 +653,11 @@ export default function Home() {
       Alert.alert('NOVA', error.message);
     }
   };
+
+  useEffect(() => {
+    if (me) void loadGroups();
+    else setGroups([]);
+  }, [me]);
 
   const loadGroups = async () => {
     try {
