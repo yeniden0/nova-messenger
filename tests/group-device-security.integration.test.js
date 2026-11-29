@@ -194,6 +194,66 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
     openedGroupKey
   );
   assert.equal(sodium.to_string(newClear), newText, 'recipient device decrypts its group message');
+
+  const groupMediaId = randomUUID();
+  const groupMediaKey = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+  const groupMediaNonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+  const clearMedia = randomBytes(1536);
+  const encryptedMedia = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+    clearMedia, sodium.from_string(groupMediaId), null, groupMediaNonce, groupMediaKey
+  );
+  const uploadedGroupMedia = await api('/api/media/encrypted', alice.token, 'POST', {
+    id: groupMediaId,
+    ciphertext: sodium.to_base64(encryptedMedia, sodium.base64_variants.ORIGINAL),
+    mimeType: 'application/octet-stream'
+  });
+  assert.equal(uploadedGroupMedia.status, 201, 'group media ciphertext is uploaded without plaintext');
+
+  const mediaPayload = JSON.stringify({
+    v: 2, alg: 'xchacha20poly1305-ietf', type: 'document',
+    attachmentId: groupMediaId,
+    key: b64(groupMediaKey),
+    nonce: b64(groupMediaNonce),
+    mimeType: 'application/octet-stream',
+    name: 'group-fixture.bin'
+  });
+  const groupMediaNonce2 = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+  const groupMediaWrapper = sodium.from_string(JSON.stringify({
+    v: 2,
+    epoch: 2,
+    nonce: b64(groupMediaNonce2),
+    ciphertext: b64(sodium.crypto_secretbox_easy(sodium.from_string(mediaPayload), groupMediaNonce2, groupKey))
+  }));
+  const groupMediaEnvelopes = initialDevices.map(device => {
+    const owner = device.id === alice.deviceId ? alice : bob;
+    return { deviceId: device.id, ciphertext: sealed(groupMediaWrapper, owner.device.publicKey) };
+  });
+  const groupMediaMessage = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
+    envelopes: groupMediaEnvelopes,
+    attachmentIds: [groupMediaId]
+  });
+  assert.equal(groupMediaMessage.status, 201, 'group message and attachment link commit together');
+
+  const bobMediaHistory = await api(`/api/groups/${groupId}/device-messages`, bob.token);
+  const bobMediaMessage = bobMediaHistory.body.messages.find(message => message.id === groupMediaMessage.body.id);
+  assert.ok(bobMediaMessage?.deviceEnvelope, 'group media message is returned to the recipient device');
+  const openedMediaWrapper = openSealed(bobMediaMessage.ciphertext, bob.device);
+  const parsedMediaWrapper = JSON.parse(sodium.to_string(openedMediaWrapper));
+  const parsedMedia = JSON.parse(sodium.to_string(sodium.crypto_secretbox_open_easy(
+    sodium.from_base64(parsedMediaWrapper.ciphertext, sodium.base64_variants.URLSAFE_NO_PADDING),
+    sodium.from_base64(parsedMediaWrapper.nonce, sodium.base64_variants.URLSAFE_NO_PADDING),
+    groupKey
+  )));
+  const downloadedGroupMedia = await api(`/api/media/encrypted/${groupMediaId}`, bob.token);
+  assert.equal(downloadedGroupMedia.status, 200, 'recipient device can download group-linked ciphertext');
+  const openedGroupMedia = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+    null,
+    sodium.from_base64(downloadedGroupMedia.body.ciphertext, sodium.base64_variants.ORIGINAL),
+    sodium.from_string(parsedMedia.attachmentId),
+    sodium.from_base64(parsedMedia.nonce, sodium.base64_variants.URLSAFE_NO_PADDING),
+    sodium.from_base64(parsedMedia.key, sodium.base64_variants.URLSAFE_NO_PADDING)
+  );
+  assert.deepEqual(Buffer.from(openedGroupMedia), clearMedia, 'recipient device decrypts group media with the key in its group envelope');
   const groupRead = await api(`/api/groups/${groupId}/read`, bob.token, 'POST', {});
   assert.equal(groupRead.status, 200, 'group read receipts include device-envelope messages');
   assert.ok(groupRead.body.readCount >= 1, 'reading on one member device records a user-level group read receipt');
@@ -231,6 +291,8 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
     publicKey: b64(lateDevicePair.publicKey)
   });
   assert.equal(lateEnroll.status, 200);
+  const lateMediaDownload = await api(`/api/media/encrypted/${groupMediaId}`, lateSession.token);
+  assert.equal(lateMediaDownload.status, 404, 'late device cannot download group media without a message envelope');
 
   const aliceKeyStateAfterNewDevice = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
   assert.equal(aliceKeyStateAfterNewDevice.body.rotationRequired, true, 'new device invalidates current group key coverage');
