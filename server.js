@@ -1097,16 +1097,24 @@ app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
       WHERE e.message_id=m.id AND m.group_id=$1 AND e.recipient_id=$2
         AND m.sender_id<>$2 AND e.read_at IS NULL
       RETURNING m.id AS "messageId",m.sender_id AS "senderId",e.read_at AS "readAt"`,[req.params.id,req.user.id]);
+    const updatedDevices=await client.query(`UPDATE group_device_message_envelopes e
+      SET read_at=NOW()
+      FROM group_messages m
+      WHERE e.message_id=m.id AND m.group_id=$1 AND e.recipient_id=$2
+        AND m.sender_id<>$2 AND e.read_at IS NULL
+      RETURNING m.id AS "messageId",m.sender_id AS "senderId",e.read_at AS "readAt"`,[req.params.id,req.user.id]);
     await client.query('COMMIT');
     const grouped=new Map();
-    for(const row of updated.rows){
+    const readRows=[...updated.rows,...updatedDevices.rows];
+    const uniqueRows=new Map(readRows.map(row=>[row.messageId,row]));
+    for(const row of uniqueRows.values()){
       if(!grouped.has(row.senderId))grouped.set(row.senderId,[]);
       grouped.get(row.senderId).push({id:row.messageId,readAt:row.readAt});
     }
     for(const [senderId,messages] of grouped){
       sendToUser(senderId,{type:'group_read_receipt',groupId:req.params.id,by:req.user.username,messages});
     }
-    res.json({ok:true,readCount:updated.rowCount,messages:updated.rows.map(r=>({id:r.messageId,readAt:r.readAt}))});
+    res.json({ok:true,readCount:uniqueRows.size,messages:[...uniqueRows.values()].map(r=>({id:r.messageId,readAt:r.readAt}))});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 
