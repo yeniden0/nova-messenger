@@ -394,7 +394,8 @@ app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
 app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
   const q = await db.query(
     `SELECT peer.username AS "username", latest.created_at AS "createdAt",
-            CASE WHEN latest.sender_id=$1 THEN latest.sender_ciphertext ELSE latest.ciphertext END AS ciphertext,
+            COALESCE(latest_env.ciphertext,CASE WHEN latest.sender_id=$1 THEN latest.sender_ciphertext ELSE latest.ciphertext END) AS ciphertext,
+            (latest_env.ciphertext IS NOT NULL) AS "deviceEnvelope",
             CASE WHEN latest.sender_id=$1 THEN true ELSE false END AS mine,
             COALESCE(unread.count,0)::int AS unread
      FROM (
@@ -408,11 +409,12 @@ app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
        WHERE (sender_id=$1 AND recipient_id=peers.peer_id) OR (sender_id=peers.peer_id AND recipient_id=$1)
        ORDER BY created_at DESC LIMIT 1
      ) latest ON true
+     LEFT JOIN message_device_envelopes latest_env ON latest_env.message_id=latest.id AND latest_env.device_id=$2
      LEFT JOIN LATERAL (
        SELECT count(*) AS count FROM messages
        WHERE sender_id=peers.peer_id AND recipient_id=$1 AND read_at IS NULL
      ) unread ON true
-     ORDER BY latest.created_at DESC LIMIT 100`, [req.user.id]
+     ORDER BY latest.created_at DESC LIMIT 100`, [req.user.id, req.deviceId]
   );
   res.json({ conversations: q.rows });
 }));
