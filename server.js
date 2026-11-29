@@ -459,7 +459,7 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
     createdAt=inserted.rows[0].created_at;
     for(const [username,userId] of expected)await client.query('INSERT INTO group_message_envelopes(message_id,recipient_id,ciphertext) VALUES($1,$2,$3)',[id,userId,supplied.get(username)]);
     await client.query('COMMIT');
-    for(const [username,userId] of expected){const socket=sockets.get(userId);if(socket?.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify({type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt}))}catch{}}}
+    for(const [username,userId] of expected){const socket=sockets.get(userId);if(socket?.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify({type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt,keyEpoch:groupState.rows[0].keyEpoch}))}catch{}}}
     res.status(201).json({id,createdAt});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
