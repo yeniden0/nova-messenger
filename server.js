@@ -21,6 +21,7 @@ const db = new Pool({
 const hash = value => createHash('sha256').update(value).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const sockets = new Map();
+const sendToUser = (userId, packet) => { const devices=sockets.get(userId); if(!devices)return; const raw=JSON.stringify(packet); for(const ws of devices.values())if(ws.readyState===WebSocket.OPEN){try{ws.send(raw)}catch{}} };
 const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
 const passwordSchema = z.string().min(12).max(200);
 const publicKeySchema = z.string().min(40).max(5000);
@@ -65,11 +66,24 @@ async function init() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hash TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_vault TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS password_vault TEXT;
+    CREATE TABLE IF NOT EXISTS devices (
+      id UUID PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL DEFAULT 'NOVA cihazı',
+      public_key TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      revoked_at TIMESTAMPTZ,
+      UNIQUE(user_id,id)
+    );
+    CREATE INDEX IF NOT EXISTS devices_user_active_idx ON devices(user_id,last_seen_at DESC) WHERE revoked_at IS NULL;
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at TIMESTAMPTZ NOT NULL
+      expires_at TIMESTAMPTZ NOT NULL,
+      device_id UUID REFERENCES devices(id) ON DELETE CASCADE
     );
+    ALTER TABLE sessions ADD COLUMN IF NOT EXISTS device_id UUID REFERENCES devices(id) ON DELETE CASCADE;
     CREATE TABLE IF NOT EXISTS messages (
       id UUID PRIMARY KEY,
       sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -138,11 +152,13 @@ async function auth(req, res, next) {
     if (!token) return res.status(401).json({ error: 'Oturum gerekli.' });
     const q = await db.query(
       `SELECT u.id,u.username,u.public_key AS "publicKey" FROM sessions s JOIN users u ON u.id=s.user_id
-       WHERE s.token_hash=$1 AND s.expires_at>now()`, [hash(token)]
+       WHERE s.token_hash=$1 AND s.expires_at>now() AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id=s.device_id AND d.user_id=u.id AND d.revoked_at IS NULL))`, [hash(token)]
     );
     if (!q.rowCount) return res.status(401).json({ error: 'Oturum geçersiz veya süresi dolmuş.' });
     req.user = q.rows[0];
     req.token = token;
+    const device=await db.query('SELECT device_id FROM sessions WHERE token_hash=$1',[hash(token)]);
+    req.deviceId=device.rows[0]?.device_id||null;
     next();
   } catch (error) { next(error); }
 }
@@ -157,6 +173,7 @@ app.post('/api/register', registerLimiter, asyncRoute(async (req, res) => {
     username: usernameSchema,
     password: passwordSchema,
     publicKey: publicKeySchema,
+    deviceId:z.string().uuid(),deviceName:z.string().trim().min(1).max(80).default('NOVA cihazı'),
     recoveryKey: z.string().min(35).max(100),
     recoveryVault: encryptedVaultSchema,
     passwordVault: encryptedVaultSchema
@@ -173,7 +190,8 @@ app.post('/api/register', registerLimiter, asyncRoute(async (req, res) => {
        VALUES($1,$2,$3,$4,$5,$6,$7)`,
       [id, data.username.toLowerCase(), passwordHash, data.publicKey, recoveryHash, data.recoveryVault, data.passwordVault]
     );
-    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), id]);
+    await client.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4)',[data.deviceId,id,data.deviceName,data.publicKey]);
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), id,data.deviceId]);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -184,14 +202,15 @@ app.post('/api/register', registerLimiter, asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
-  const data = z.object({ username: usernameSchema, password: passwordSchema }).parse(req.body);
+  const data = z.object({ username: usernameSchema, password: passwordSchema, deviceId:z.string().uuid(),deviceName:z.string().trim().min(1).max(80).default('NOVA cihazı') }).parse(req.body);
   const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
   if (!q.rowCount || !(await argon2.verify(q.rows[0].password_hash, data.password))) {
     return res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
   }
   const user = q.rows[0];
   const token = newToken();
-  await db.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), user.id]);
+  await db.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,last_seen_at=now(),revoked_at=NULL WHERE devices.user_id=EXCLUDED.user_id',[data.deviceId,user.id,data.deviceName,user.public_key]);
+  await db.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id,data.deviceId]);
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, passwordVault: user.password_vault });
 }));
 
@@ -228,6 +247,25 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault, passwordVault: data.passwordVault });
 }));
 
+app.get('/api/devices',auth,asyncRoute(async(req,res)=>{
+ const q=await db.query(`SELECT id,name,created_at AS "createdAt",last_seen_at AS "lastSeenAt",id=$2 AS current
+ FROM devices WHERE user_id=$1 AND revoked_at IS NULL ORDER BY last_seen_at DESC`,[req.user.id,req.deviceId]);
+ res.json({devices:q.rows});
+}));
+app.delete('/api/devices/:id',auth,asyncRoute(async(req,res)=>{
+ if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
+ if(req.params.id===req.deviceId)return res.status(400).json({error:'Aktif cihazınızı buradan kaldıramazsınız.'});
+ const client=await db.connect();
+ try{
+  await client.query('BEGIN');
+  const removed=await client.query('UPDATE devices SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL RETURNING id',[req.params.id,req.user.id]);
+  if(!removed.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Aktif cihaz bulunamadı.'});}
+  await client.query('DELETE FROM sessions WHERE device_id=$1',[req.params.id]);
+  await client.query('COMMIT');
+  const socketsForUser=sockets.get(req.user.id);const old=socketsForUser?.get(req.params.id);if(old)old.close(4001,'Device revoked');socketsForUser?.delete(req.params.id);
+  res.json({ok:true});
+ }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
 app.get('/api/me', auth, (req, res) => res.json(req.user));
 app.post('/api/keys/password-vault', auth, asyncRoute(async (req, res) => {
   const data = z.object({ passwordVault: encryptedVaultSchema }).parse(req.body);
@@ -305,8 +343,7 @@ app.post('/api/messages', auth, asyncRoute(async (req, res) => {
     [id, req.user.id, recipient.rows[0].id, data.ciphertext, data.senderCiphertext || null]
   );
   const packet = { type: 'message', id, from: req.user.username, ciphertext: data.ciphertext, createdAt: saved.rows[0].created_at };
-  const peer = sockets.get(recipient.rows[0].id);
-  if (peer?.readyState === WebSocket.OPEN) { try { peer.send(JSON.stringify(packet)); } catch { /* Mesaj veritabanında bekler. */ } }
+  sendToUser(recipient.rows[0].id,packet);
   res.status(201).json({ id, createdAt: saved.rows[0].created_at });
 }));
 app.post('/api/messages/:id/ack', auth, asyncRoute(async (req, res) => {
@@ -315,10 +352,7 @@ app.post('/api/messages/:id/ack', auth, asyncRoute(async (req, res) => {
     [req.params.id, req.user.id]
   );
   if (result.rowCount) {
-    const senderSocket = sockets.get(result.rows[0].sender_id);
-    if (senderSocket?.readyState === WebSocket.OPEN) {
-      try { senderSocket.send(JSON.stringify({ type: 'delivery_receipt', by: req.user.username, message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } })); } catch {}
-    }
+    sendToUser(result.rows[0].sender_id,{ type: 'delivery_receipt', by: req.user.username, message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } });
   }
   res.json({ ok: true });
 }));
@@ -334,10 +368,7 @@ app.post('/api/conversations/:username/read', auth, asyncRoute(async (req, res) 
      RETURNING id, read_at AS "readAt"`,
     [peer.rows[0].id, req.user.id]
   );
-  const senderSocket = sockets.get(peer.rows[0].id);
-  if (senderSocket?.readyState === WebSocket.OPEN && updated.rowCount) {
-    try { senderSocket.send(JSON.stringify({ type: 'read_receipt', by: req.user.username, messages: updated.rows })); } catch {}
-  }
+  if(updated.rowCount)sendToUser(peer.rows[0].id,{ type: 'read_receipt', by: req.user.username, messages: updated.rows });
   res.json({ ok: true, count: updated.rowCount, messages: updated.rows });
 }));
 
@@ -459,7 +490,7 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
     createdAt=inserted.rows[0].created_at;
     for(const [username,userId] of expected)await client.query('INSERT INTO group_message_envelopes(message_id,recipient_id,ciphertext) VALUES($1,$2,$3)',[id,userId,supplied.get(username)]);
     await client.query('COMMIT');
-    for(const [username,userId] of expected){const socket=sockets.get(userId);if(socket?.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify({type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt,keyEpoch:groupState.rows[0].keyEpoch}))}catch{}}}
+    for(const [username,userId] of expected)sendToUser(userId,{type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt,keyEpoch:groupState.rows[0].keyEpoch});
     res.status(201).json({id,createdAt});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
@@ -526,10 +557,7 @@ app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
       grouped.get(row.senderId).push({id:row.messageId,readAt:row.readAt});
     }
     for(const [senderId,messages] of grouped){
-      const socket=sockets.get(senderId);
-      if(socket?.readyState===WebSocket.OPEN){
-        try{socket.send(JSON.stringify({type:'group_read_receipt',groupId:req.params.id,by:req.user.username,messages}))}catch{}
-      }
+      sendToUser(senderId,{type:'group_read_receipt',groupId:req.params.id,by:req.user.username,messages});
     }
     res.json({ok:true,readCount:updated.rowCount,messages:updated.rows.map(r=>({id:r.messageId,readAt:r.readAt}))});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
@@ -570,18 +598,18 @@ server.on('upgrade', async (req, socket, head) => {
     const url = new URL(req.url, 'http://localhost');
     const token = url.searchParams.get('token');
     if (url.pathname !== '/ws' || !token) return socket.destroy();
-    const q = await db.query('SELECT user_id FROM sessions WHERE token_hash=$1 AND expires_at>now()', [hash(token)]);
+    const q = await db.query('SELECT s.user_id,s.device_id FROM sessions s LEFT JOIN devices d ON d.id=s.device_id WHERE s.token_hash=$1 AND s.expires_at>now() AND (s.device_id IS NULL OR d.revoked_at IS NULL)', [hash(token)]);
     if (!q.rowCount) return socket.destroy();
     wss.handleUpgrade(req, socket, head, ws => {
       ws.userId = q.rows[0].user_id;
+      ws.deviceId = q.rows[0].device_id || 'legacy';
       wss.emit('connection', ws);
     });
   } catch { socket.destroy(); }
 });
 wss.on('connection', ws => {
-  const previous = sockets.get(ws.userId);
-  if (previous) previous.close();
-  sockets.set(ws.userId, ws);
+  if(!sockets.has(ws.userId))sockets.set(ws.userId,new Map());
+  const devices=sockets.get(ws.userId);const previous=devices.get(ws.deviceId);if(previous)previous.close();devices.set(ws.deviceId,ws);
   ws.on('message', async raw => {
     try {
       const message = JSON.parse(raw.toString());
@@ -591,21 +619,15 @@ wss.on('connection', ws => {
           [message.id, ws.userId]
         );
         if (result.rowCount) {
-          const senderSocket = sockets.get(result.rows[0].sender_id);
-          if (senderSocket?.readyState === WebSocket.OPEN) {
-            const recipient = await db.query('SELECT username FROM users WHERE id=$1', [ws.userId]);
-            try { senderSocket.send(JSON.stringify({ type: 'delivery_receipt', by: recipient.rows[0]?.username || '', message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } })); } catch {}
-          }
+          const recipient = await db.query('SELECT username FROM users WHERE id=$1', [ws.userId]);
+          sendToUser(result.rows[0].sender_id,{ type: 'delivery_receipt', by: recipient.rows[0]?.username || '', message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } });
         }
       }
       if (message.type === 'typing' && typeof message.to === 'string') {
         const target = await db.query('SELECT id FROM users WHERE username=$1', [message.to.toLowerCase()]);
         if (target.rowCount && target.rows[0].id !== ws.userId) {
-          const recipientSocket = sockets.get(target.rows[0].id);
-          if (recipientSocket?.readyState === WebSocket.OPEN) {
-            const sender = await db.query('SELECT username FROM users WHERE id=$1', [ws.userId]);
-            recipientSocket.send(JSON.stringify({ type: 'typing', from: sender.rows[0]?.username || '', active: message.active === true }));
-          }
+          const sender = await db.query('SELECT username FROM users WHERE id=$1', [ws.userId]);
+          sendToUser(target.rows[0].id,{ type: 'typing', from: sender.rows[0]?.username || '', active: message.active === true });
         }
       }
       if (message.type === 'call_signal' && typeof message.to === 'string' && message.signal && typeof message.signal === 'object') {
@@ -615,9 +637,9 @@ wss.on('connection', ws => {
         if (!['offer','answer','ice','hangup','decline','busy'].includes(signalType)) return;
         const target = await db.query('SELECT id, username FROM users WHERE username=$1', [message.to.toLowerCase()]);
         if (!target.rowCount || target.rows[0].id === ws.userId) return;
-        const recipientSocket = sockets.get(target.rows[0].id);
-        if (recipientSocket?.readyState === WebSocket.OPEN) {
-          recipientSocket.send(JSON.stringify({ type: 'call_signal', from: (await db.query('SELECT username FROM users WHERE id=$1',[ws.userId])).rows[0]?.username || '', signal: message.signal }));
+        const recipientDevices=sockets.get(target.rows[0].id);
+        if (recipientDevices?.size) {
+          sendToUser(target.rows[0].id,{ type: 'call_signal', from: (await db.query('SELECT username FROM users WHERE id=$1',[ws.userId])).rows[0]?.username || '', signal: message.signal });
         } else if (signalType === 'offer') {
           ws.send(JSON.stringify({ type: 'call_signal', from: target.rows[0].username, signal: { type: 'unavailable' } }));
         }
@@ -625,12 +647,12 @@ wss.on('connection', ws => {
       if (message.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
     } catch { /* Geçersiz WS paketi yok sayılır. */ }
   });
-  ws.on('close', () => { if (sockets.get(ws.userId) === ws) sockets.delete(ws.userId); });
+  ws.on('close', () => { const devices=sockets.get(ws.userId);if(devices?.get(ws.deviceId)===ws)devices.delete(ws.deviceId);if(devices?.size===0)sockets.delete(ws.userId); });
 });
 
 async function shutdown() {
   server.close();
-  for (const socket of sockets.values()) socket.close();
+  for (const devices of sockets.values()) for(const socket of devices.values()) socket.close();
   await db.end();
   process.exit(0);
 }
