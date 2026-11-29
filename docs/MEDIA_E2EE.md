@@ -1,6 +1,6 @@
 # NOVA encrypted media transport — implementation increment
 
-Status: web and Expo client plus server implementation on `feature/media-e2ee-foundation`.
+Status: direct web/Expo media and web group media are implemented on the feature branches. Native group UI/media remain outstanding.
 This is an incremental MVP transport, not a claim of Signal Protocol parity or an independent security audit.
 
 ## Data flow
@@ -8,15 +8,16 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 1. The web or Expo client generates a random 256-bit XChaCha20-Poly1305 key and a fresh 192-bit nonce, and a random attachment UUID.
 2. The web or Expo client encrypts the file locally with libsodium XChaCha20-Poly1305 AEAD. The attachment UUID is authenticated as additional authenticated data (AAD), so ciphertext cannot be moved to another attachment identifier without decryption failure.
 3. Only the encrypted bytes are uploaded to `POST /api/media/encrypted`. The server stores the opaque bytes in PostgreSQL `BYTEA`; it never receives the media key or plaintext file.
-4. The client puts the attachment UUID, AEAD key, nonce, MIME type and display filename in a small JSON payload, then seals that payload separately to every active sender and recipient device message public key.
-5. `POST /api/messages/device-envelopes` validates complete device coverage and verifies that each attachment belongs to the authenticated sender. Message metadata, device envelopes and attachment links commit in one transaction.
-6. A client obtains the encrypted bytes from `GET /api/media/encrypted/:id`. The API only returns them when the current authenticated device has an envelope for a message linked to that attachment and is a sender or recipient of that message.
+4. For direct messages, the client puts the attachment UUID, AEAD key, nonce, MIME type and display filename in a JSON payload and seals it separately to every sender/recipient device. For group messages, the same payload is encrypted under the group epoch key and the group payload is sealed separately to every active group device.
+5. `POST /api/messages/device-envelopes` or `POST /api/groups/:id/device-messages` validates device coverage and attachment ownership. Message metadata, device envelopes and attachment links commit in one transaction.
+6. A client obtains the encrypted bytes from `GET /api/media/encrypted/:id`. The API only returns them when the current authenticated device has an envelope for a direct or group message linked to that attachment.
 7. The web or Expo client decrypts locally using the AEAD key from its device envelope and the attachment UUID as AAD.
 
 ## Server data model
 
 - `encrypted_attachments`: UUID, uploader, opaque ciphertext bytes, MIME metadata, ciphertext byte count and creation time.
-- `message_attachments`: links a message to one or more encrypted attachment objects.
+- `message_attachments`: links a direct message to one or more encrypted attachment objects.
+- `group_message_attachments`: links a device-encrypted group message to one or more encrypted attachment objects.
 - Maximum encrypted object size: 7 MiB plus the 16-byte Poly1305 authentication tag.
 - Maximum attachments per message: 5.
 - Orphan upload cleanup: `DELETE /api/media/encrypted/:id` deletes only the uploader's attachment if no message references it.
@@ -24,7 +25,7 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 ## Security properties and limits
 
 - The server stores opaque ciphertext and cannot decrypt media using server-held data.
-- The file key and nonce are included only in the per-device sealed-box message payload, not in the upload request.
+- The file key and nonce are included only in the per-device sealed-box message payload or the encrypted group epoch payload, not in the upload request.
 - Download authorization is device-specific and requires a stored message envelope for the requesting device.
 - The legacy direct-message endpoint returns HTTP 426 whenever either participant has an active enrolled device key, preventing downgrade to account-key ciphertext for those accounts.
 - XChaCha20-Poly1305 authenticates the encrypted file and its attachment identifier. Web clients retain a read-only compatibility branch for earlier AES-GCM media payloads. The message envelope protects the file key and metadata.
