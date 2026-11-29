@@ -279,14 +279,25 @@ async function manageDevices(){
   const list=result.devices||[];
   if(!list.length){showMsg('Kayıtlı cihaz bulunamadı.',true);return}
   const lines=list.map((d,i)=>(i+1)+'. '+d.name+(d.current?' (bu cihaz)':'')+' · son etkinlik '+new Date(d.lastSeenAt).toLocaleString('tr-TR')+'\n'+d.id);
-  const answer=prompt('Hesabınıza bağlı cihazlar:\n\n'+lines.join('\n\n')+'\n\nYeni cihaz bağlamak için Y yazın; kaldırmak için cihaz numarasını yazın.');
+  const answer=prompt('Hesabınıza bağlı cihazlar:\n\n'+lines.join('\n\n')+'\n\nYeni cihaz bağlamak için Y, bekleyen eşleştirmeleri yönetmek için B yazın; cihaz kaldırmak için numarasını yazın.');
   if(answer===null||!answer.trim())return;
+  if(answer.trim().toLowerCase()==='b'){
+   const pending=await api('/devices/pairing/pending',undefined,'GET'),requests=pending.requests||[];
+   if(!requests.length){showMsg('Bekleyen eşleştirme isteği yok.');return}
+   const pendingLines=requests.map((d,i)=>(i+1)+'. '+d.name+' · son tarih '+new Date(d.expiresAt).toLocaleString('tr-TR'));
+   const choice=prompt('Bekleyen cihaz eşleştirmeleri:\n\n'+pendingLines.join('\n')+'\n\nİptal etmek istediğiniz isteğin numarasını yazın.');
+   if(choice===null||!choice.trim())return;const index=Number(choice);
+   if(!Number.isInteger(index)||index<1||index>requests.length)throw Error('Geçersiz istek numarası.');
+   const selected=requests[index-1];if(!confirm(selected.name+' için bekleyen eşleştirme isteği iptal edilsin mi?'))return;
+   await api('/devices/pairing/'+encodeURIComponent(selected.id),{},'DELETE');showMsg('Bekleyen eşleştirme isteği iptal edildi.');return;
+  }
   if(answer.trim().toLowerCase()==='y'){
    const code=await scanPairingQr();if(!code)return;
    let request;try{request=JSON.parse(new TextDecoder().decode(unb64(code.trim())))}catch{throw Error('Eşleştirme kodu geçersiz.')}
    if(!request.deviceId||!request.devicePublicKey||!request.deviceName)throw Error('Eşleştirme kodunda gerekli bilgiler eksik.');
+   if(!privateKey)throw Error('Bu cihazda hesap özel anahtarı açık değil. Önce hesabın kurtarma anahtarını kullanarak şifreleme anahtarını yükleyin.');const recipientKey=unb64(request.devicePublicKey);if(recipientKey.length!==sodium.crypto_box_PUBLICKEYBYTES)throw Error('Yeni cihazın açık anahtarı geçersiz.');
    const started=await api('/devices/pairing',{deviceId:request.deviceId,deviceName:request.deviceName,devicePublicKey:request.devicePublicKey});
-   if(!privateKey)throw Error('Bu cihazda hesap özel anahtarı açık değil. Önce hesabın kurtarma anahtarını kullanarak şifreleme anahtarını yükleyin.');const recipientKey=unb64(request.devicePublicKey);if(recipientKey.length!==sodium.crypto_box_PUBLICKEYBYTES)throw Error('Yeni cihazın açık anahtarı geçersiz.');const envelope=b64(sodium.crypto_box_seal(privateKey,recipientKey));
+   const envelope=b64(sodium.crypto_box_seal(privateKey,recipientKey));
    await api('/devices/pairing/'+encodeURIComponent(request.deviceId)+'/approve',{envelope});
    const handoff=started.pairingToken;
    try{await navigator.clipboard.writeText(handoff);alert('Yeni cihaz onaylandı. Bu tek kullanımlık kodu yeni cihazdaki “Onay kodunu gir” alanına yapıştırın:\\n\\n'+handoff)}catch{prompt('Bu tek kullanımlık kodu yeni cihaza aktarın:',handoff)}
