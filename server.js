@@ -485,15 +485,6 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
   if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
-  const enrolled = await db.query(
-    `SELECT count(*)::int AS count FROM devices
-     WHERE user_id=ANY($1::uuid[]) AND revoked_at IS NULL
-       AND pairing_token_hash IS NULL AND message_public_key IS NOT NULL`,
-    [[req.user.id, recipient.rows[0].id]]
-  );
-  if (enrolled.rows[0].count > 0) {
-    return res.status(426).json({ error: 'Bu sohbet cihaz bazlı şifreleme kullanıyor. Eski mesaj gönderim yolu kapatıldı.' });
-  }
   const client = await db.connect();
   try {
     await client.query('BEGIN');
@@ -631,6 +622,15 @@ app.post('/api/messages', auth, asyncRoute(async (req, res) => {
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
   if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
+  const enrolled = await db.query(
+    `SELECT count(*)::int AS count FROM devices
+     WHERE user_id=ANY($1::uuid[]) AND revoked_at IS NULL
+       AND pairing_token_hash IS NULL AND message_public_key IS NOT NULL`,
+    [[req.user.id, recipient.rows[0].id]]
+  );
+  if (enrolled.rows[0].count > 0) {
+    return res.status(426).json({ error: 'Bu sohbet cihaz bazlı şifreleme kullanıyor. Eski mesaj gönderim yolu kapatıldı.' });
+  }
   const id = randomUUID();
   const saved = await db.query(
     'INSERT INTO messages(id,sender_id,recipient_id,ciphertext,sender_ciphertext) VALUES($1,$2,$3,$4,$5) RETURNING created_at',
