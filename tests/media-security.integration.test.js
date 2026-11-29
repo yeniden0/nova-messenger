@@ -161,4 +161,10 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     mimeType: 'image/png'
   });
   assert.notEqual(invalidBase64.status, 201, 'malformed ciphertext is rejected');
+  const invalidMime = await api('/api/media/encrypted', sender.token, 'POST', {
+    id: randomUUID(),
+    ciphertext: Buffer.concat([randomBytes(32), randomBytes(16)]).toString('base64'),
+    mimeType: 'text/plain'
+  });
+  assert.equal(invalidMime.status, 400, 'unsupported plaintext MIME categories are rejected');
 });
