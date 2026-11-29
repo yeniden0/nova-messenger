@@ -63,7 +63,7 @@ function MediaBubble({ payload, token }: { payload: any; token: string }) {
         let clear: Uint8Array;
         try {
           clear = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-            null, ciphertext, sodium.from_string(payload.attachmentId), null, unb64(payload.nonce), mediaKey
+            null, ciphertext, sodium.from_string(payload.attachmentId), unb64(payload.nonce), mediaKey
           );
         } finally {
           sodium.memzero(mediaKey);
