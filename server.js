@@ -92,6 +92,16 @@ async function init() {
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS message_key_version INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS message_key_created_at TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS devices_message_keys_active_idx ON devices(user_id,id) WHERE revoked_at IS NULL AND message_public_key IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS message_device_envelopes (
+      message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(message_id,device_id)
+    );
+    CREATE INDEX IF NOT EXISTS message_device_envelopes_device_idx ON message_device_envelopes(device_id,created_at);
+
     CREATE UNIQUE INDEX IF NOT EXISTS devices_pairing_token_idx ON devices(pairing_token_hash) WHERE pairing_token_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS devices_user_active_idx ON devices(user_id,last_seen_at DESC) WHERE revoked_at IS NULL;
     CREATE TABLE IF NOT EXISTS sessions (
@@ -407,25 +417,94 @@ app.get('/api/conversations/:username/messages', auth, asyncRoute(async (req, re
   const peer = await db.query('SELECT id FROM users WHERE username=$1', [username]);
   if (!peer.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
   const q = await db.query(
-    `SELECT m.id, CASE WHEN m.sender_id=$1 THEN m.sender_ciphertext ELSE m.ciphertext END AS ciphertext,
+    `SELECT m.id, CASE WHEN env.ciphertext IS NOT NULL THEN env.ciphertext ELSE CASE WHEN m.sender_id=$1 THEN m.sender_ciphertext ELSE m.ciphertext END END AS ciphertext,
             CASE WHEN m.sender_id=$1 THEN true ELSE false END AS mine,
             CASE WHEN m.sender_id=$1 THEN $2 ELSE $3 END AS "from",
             m.created_at AS "createdAt", m.delivered_at AS "deliveredAt", m.read_at AS "readAt"
      FROM messages m
+     LEFT JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$5
      WHERE (m.sender_id=$1 AND m.recipient_id=$4) OR (m.sender_id=$4 AND m.recipient_id=$1)
      ORDER BY m.created_at DESC LIMIT 200`,
-    [req.user.id, req.user.username, username, peer.rows[0].id]
+    [req.user.id, req.user.username, username, peer.rows[0].id, req.deviceId]
   );
   res.json({ messages: q.rows.reverse() });
 }));
 app.get('/api/messages/pending', auth, asyncRoute(async (req, res) => {
   const q = await db.query(
-    `SELECT m.id,u.username AS sender,m.ciphertext,m.created_at AS "createdAt"
+    `SELECT m.id,u.username AS sender,COALESCE(env.ciphertext,m.ciphertext) AS ciphertext,m.created_at AS "createdAt",(env.ciphertext IS NOT NULL) AS "deviceEnvelope"
      FROM messages m JOIN users u ON u.id=m.sender_id
-     WHERE m.recipient_id=$1 AND m.delivered_at IS NULL
-     ORDER BY m.created_at ASC LIMIT 200`, [req.user.id]
+     LEFT JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2
+     WHERE m.recipient_id=$1 AND m.delivered_at IS NULL AND (env.ciphertext IS NOT NULL OR m.ciphertext<>'NOVA_DEVICE_ENVELOPES_V1')
+     ORDER BY m.created_at ASC LIMIT 200`, [req.user.id, req.deviceId]
   );
   res.json({ messages: q.rows });
+}));
+// Device-envelope message submission. The server validates complete sender/recipient device coverage and stores ciphertext only.
+app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const envelopeSchema = z.object({
+    deviceId: z.string().uuid(),
+    ciphertext: z.string().min(40).max(13000000)
+  });
+  const data = z.object({
+    to: usernameSchema,
+    recipientEnvelopes: z.array(envelopeSchema).min(1).max(50),
+    senderEnvelopes: z.array(envelopeSchema).min(1).max(50)
+  }).parse(req.body);
+  const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
+  if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
+  if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const senderDevices = await client.query(`
+      SELECT id FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NULL AND message_public_key IS NOT NULL
+      ORDER BY id FOR SHARE
+    `, [req.user.id]);
+    const recipientDevices = await client.query(`
+      SELECT id FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NULL AND message_public_key IS NOT NULL
+      ORDER BY id FOR SHARE
+    `, [recipient.rows[0].id]);
+    const uniqueIds = list => new Set(list.map(x => x.deviceId));
+    const senderIds = uniqueIds(data.senderEnvelopes), recipientIds = uniqueIds(data.recipientEnvelopes);
+    const expectedSender = senderDevices.rows.map(x => x.id).sort();
+    const expectedRecipient = recipientDevices.rows.map(x => x.id).sort();
+    const suppliedSender = [...senderIds].sort(), suppliedRecipient = [...recipientIds].sort();
+    if (senderIds.size !== data.senderEnvelopes.length || recipientIds.size !== data.recipientEnvelopes.length ||
+        expectedSender.length !== suppliedSender.length || expectedSender.some((id,i)=>id!==suppliedSender[i]) ||
+        expectedRecipient.length !== suppliedRecipient.length || expectedRecipient.some((id,i)=>id!==suppliedRecipient[i]) ||
+        !senderIds.has(req.deviceId)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Etkin cihaz anahtarları değişti veya zarf listesi eksik. Cihaz listesini yenileyip tekrar deneyin.' });
+    }
+    const id = randomUUID();
+    const saved = await client.query(
+      "INSERT INTO messages(id,sender_id,recipient_id,ciphertext,sender_ciphertext) VALUES($1,$2,$3,'NOVA_DEVICE_ENVELOPES_V1',NULL) RETURNING created_at",
+      [id, req.user.id, recipient.rows[0].id]
+    );
+    const allEnvelopes = [
+      ...data.recipientEnvelopes.map(x=>({...x,userId:recipient.rows[0].id})),
+      ...data.senderEnvelopes.map(x=>({...x,userId:req.user.id}))
+    ];
+    for (const envelope of allEnvelopes) {
+      await client.query(
+        'INSERT INTO message_device_envelopes(message_id,device_id,recipient_user_id,ciphertext) VALUES($1,$2,$3,$4)',
+        [id,envelope.deviceId,envelope.userId,envelope.ciphertext]
+      );
+    }
+    await client.query('COMMIT');
+    for (const envelope of allEnvelopes) {
+      const targetUserId = envelope.userId;
+      const target = sockets.get(targetUserId)?.get(envelope.deviceId);
+      if (target?.readyState === WebSocket.OPEN) {
+        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,ciphertext:envelope.ciphertext,deviceEnvelope:true,createdAt:saved.rows[0].created_at})); } catch {}
+      }
+    }
+    res.status(201).json({ id, createdAt: saved.rows[0].created_at, deviceEnvelope: true });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }));
 app.post('/api/messages', auth, asyncRoute(async (req, res) => {
   const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(13000000), senderCiphertext: z.string().min(20).max(13000000).optional() }).parse(req.body);
