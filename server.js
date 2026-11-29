@@ -201,6 +201,13 @@ async function init() {
       PRIMARY KEY(message_id,device_id)
     );
     CREATE INDEX IF NOT EXISTS group_device_message_envelopes_device_idx ON group_device_message_envelopes(device_id,message_id);
+    CREATE TABLE IF NOT EXISTS group_message_attachments (
+      message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
+      attachment_id UUID NOT NULL REFERENCES encrypted_attachments(id) ON DELETE CASCADE,
+      PRIMARY KEY(message_id,attachment_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_message_attachments_attachment_idx ON group_message_attachments(attachment_id);
+
 
     CREATE TABLE IF NOT EXISTS group_message_envelopes (
       message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
@@ -1038,7 +1045,8 @@ app.get('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
 app.post('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
   if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
   const data=z.object({
-    envelopes:z.array(z.object({deviceId:z.string().uuid(),ciphertext:z.string().min(40).max(13000000)})).min(1).max(500)
+    envelopes:z.array(z.object({deviceId:z.string().uuid(),ciphertext:z.string().min(40).max(13000000)})).min(1).max(500),
+    attachmentIds:z.array(z.string().uuid()).max(5).default([])
   }).parse(req.body);
   const id=randomUUID(),client=await db.connect();
   let createdAt,devices=[];
@@ -1079,6 +1087,20 @@ app.post('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
       await client.query('ROLLBACK');
       return res.status(400).json({error:'Her etkin grup cihazı için tam olarak bir şifreli mesaj zarfı gereklidir.'});
     }
+    if(new Set(data.attachmentIds).size!==data.attachmentIds.length){
+      await client.query('ROLLBACK');
+      return res.status(400).json({error:'Aynı medya eki birden fazla kez gönderilemez.'});
+    }
+    if(data.attachmentIds.length){
+      const owned=await client.query(
+        'SELECT id FROM encrypted_attachments WHERE id=ANY($1::uuid[]) AND uploader_id=$2 FOR SHARE',
+        [data.attachmentIds,req.user.id]
+      );
+      if(owned.rowCount!==data.attachmentIds.length){
+        await client.query('ROLLBACK');
+        return res.status(409).json({error:'Medya eki bulunamadı veya gönderen hesabına ait değil.'});
+      }
+    }
     const inserted=await client.query(
       'INSERT INTO group_messages(id,group_id,sender_id,key_epoch) VALUES($1,$2,$3,$4) RETURNING created_at',
       [id,req.params.id,req.user.id,group.rows[0].keyEpoch]
@@ -1091,11 +1113,14 @@ app.post('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
         [id,device.user_id,device.id,ciphertext]
       );
     }
+    for(const attachmentId of data.attachmentIds){
+      await client.query('INSERT INTO group_message_attachments(message_id,attachment_id) VALUES($1,$2)',[id,attachmentId]);
+    }
     await client.query('COMMIT');
     for(const device of devices.rows){
       sendToDevice(device.user_id,device.id,{
         type:'group_device_message',groupId:req.params.id,id,from:req.user.username,
-        ciphertext:supplied.get(device.id),deviceEnvelope:true,createdAt,keyEpoch:group.rows[0].keyEpoch
+        ciphertext:supplied.get(device.id),deviceEnvelope:true,attachmentIds:data.attachmentIds,createdAt,keyEpoch:group.rows[0].keyEpoch
       });
     }
     res.status(201).json({id,createdAt});
