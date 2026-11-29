@@ -54,6 +54,9 @@ jobs:
       - name: Install mobile dependencies
         working-directory: mobile
         run: npm install --no-audit --no-fund
+      - name: Validate Expo SDK dependency versions
+        working-directory: mobile
+        run: npx expo install --check
       - name: Type-check Expo client
         working-directory: mobile
         run: npm run typecheck
