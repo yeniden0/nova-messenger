@@ -700,14 +700,14 @@ app.get('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
   if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
   const attachmentId = z.string().uuid().parse(req.params.id);
   const q = await db.query(`
-    SELECT a.ciphertext,a.mime_type AS "mimeType",a.byte_size AS "byteSize"
+    SELECT a.ciphertext,a.storage_key AS "storageKey",a.mime_type AS "mimeType",a.byte_size AS "byteSize"
     FROM encrypted_attachments a
     JOIN message_attachments ma ON ma.attachment_id=a.id
     JOIN messages m ON m.id=ma.message_id
     JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2 AND env.recipient_user_id=$3
     WHERE a.id=$1 AND (m.sender_id=$3 OR m.recipient_id=$3)
     UNION ALL
-    SELECT a.ciphertext,a.mime_type AS "mimeType",a.byte_size AS "byteSize"
+    SELECT a.ciphertext,a.storage_key AS "storageKey",a.mime_type AS "mimeType",a.byte_size AS "byteSize"
     FROM encrypted_attachments a
     JOIN group_message_attachments gma ON gma.attachment_id=a.id
     JOIN group_messages gm ON gm.id=gma.message_id
@@ -717,8 +717,19 @@ app.get('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
     LIMIT 1
   `, [attachmentId, req.deviceId, req.user.id]);
   if (!q.rowCount) return res.status(404).json({ error: 'Şifreli medya bulunamadı veya bu cihazın erişim izni yok.' });
+  let encryptedBytes = q.rows[0].ciphertext;
+  if (q.rows[0].storageKey) {
+    if (!objectStore) return res.status(503).json({ error: 'Medya nesne deposu şu anda yapılandırılmamış.' });
+    const object = await objectStore.send(new GetObjectCommand({ Bucket: s3Bucket, Key: q.rows[0].storageKey }));
+    if (!object.Body) throw new Error('Şifreli medya nesnesi boş döndü.');
+    const chunks = [];
+    for await (const chunk of object.Body) chunks.push(Buffer.from(chunk));
+    encryptedBytes = Buffer.concat(chunks);
+    if (encryptedBytes.length !== q.rows[0].byteSize) throw new Error('Şifreli medya nesnesi boyutu veritabanı kaydıyla uyuşmuyor.');
+  }
+  if (!encryptedBytes) return res.status(503).json({ error: 'Şifreli medya içeriği bulunamadı.' });
   res.json({
-    ciphertext: q.rows[0].ciphertext.toString('base64'),
+    ciphertext: encryptedBytes.toString('base64'),
     mimeType: q.rows[0].mimeType,
     byteSize: q.rows[0].byteSize
   });
