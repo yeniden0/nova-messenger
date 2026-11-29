@@ -105,14 +105,14 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const secondDeviceSession = await secondLogin.json();
   const deviceList = await api('/api/devices',alice.token);
   assert.equal(deviceList.status,200);
-  assert.equal(deviceList.body.devices.length,2,'both active devices are listed');
+  assert.equal(deviceList.body.devices.length,3,'original, paired, and second-login devices are listed');
   assert.equal(deviceList.body.devices.filter(d=>d.current).length,1,'current device is identified');
   const revokedDevice = await api(`/api/devices/${secondDeviceId}`,alice.token,'DELETE',{});
   assert.equal(revokedDevice.status,200,'account can revoke a different device');
   const revokedSession = await api('/api/me',secondDeviceSession.token);
   assert.equal(revokedSession.status,401,'revoked device sessions are rejected');
   const remainingDevices = await api('/api/devices',alice.token);
-  assert.equal(remainingDevices.body.devices.length,1,'revoked device disappears from active device list');
+  assert.equal(remainingDevices.body.devices.length,2,'revoked device disappears while original and paired devices remain');
 
   const created = await api('/api/groups', alice.token, 'POST', {
     name: 'Security test group', members: [bob.username]
