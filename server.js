@@ -414,24 +414,30 @@ app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=
 }));
 app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
   const data=z.object({envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(13000000)})).min(1).max(100)}).parse(req.body);
-  const members=await db.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
-  if(!members.rowCount)return res.status(404).json({error:'Grup bulunamadı.'});
-  // The sender must be a current member; knowing a group UUID is not authorization.
-  if(!members.rows.some(m=>m.id===req.user.id))return res.status(403).json({error:'Bu gruba mesaj gönderme yetkiniz yok.'});
-  const expected=new Map(members.rows.map(m=>[m.username,m.id]));
-  const normalized=data.envelopes.map(e=>({username:e.username.toLowerCase(),ciphertext:e.ciphertext}));
-  const supplied=new Map(normalized.map(e=>[e.username,e.ciphertext]));
-  if(normalized.length!==expected.size||supplied.size!==expected.size||[...expected.keys()].some(n=>!supplied.has(n)))return res.status(400).json({error:'Her grup üyesi için tam olarak bir ayrı şifreli mesaj zarfı gereklidir.'});
-  const id=randomUUID(),client=await db.connect();let createdAt;
+  const id=randomUUID(),client=await db.connect();
+  let createdAt,members=[];
   try{
     await client.query('BEGIN');
+    // Serialize sending against member additions/removals so envelopes match the committed roster.
+    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const roster=await client.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
+    members=roster.rows;
+    if(!members.some(m=>m.id===req.user.id)){await client.query('ROLLBACK');return res.status(403).json({error:'Bu gruba mesaj gönderme yetkiniz yok.'});}
+    const expected=new Map(members.map(m=>[m.username,m.id]));
+    const normalized=data.envelopes.map(e=>({username:e.username.toLowerCase(),ciphertext:e.ciphertext}));
+    const supplied=new Map(normalized.map(e=>[e.username,e.ciphertext]));
+    if(normalized.length!==expected.size||supplied.size!==expected.size||[...expected.keys()].some(n=>!supplied.has(n))){
+      await client.query('ROLLBACK');
+      return res.status(400).json({error:'Her grup üyesi için tam olarak bir ayrı şifreli mesaj zarfı gereklidir.'});
+    }
     const inserted=await client.query('INSERT INTO group_messages(id,group_id,sender_id) VALUES($1,$2,$3) RETURNING created_at',[id,req.params.id,req.user.id]);
     createdAt=inserted.rows[0].created_at;
     for(const [username,userId] of expected)await client.query('INSERT INTO group_message_envelopes(message_id,recipient_id,ciphertext) VALUES($1,$2,$3)',[id,userId,supplied.get(username)]);
     await client.query('COMMIT');
-  }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
-  for(const [username,userId] of expected){const socket=sockets.get(userId);if(socket?.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify({type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt}))}catch{}}}
-  res.status(201).json({id,createdAt});
+    for(const [username,userId] of expected){const socket=sockets.get(userId);if(socket?.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify({type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt}))}catch{}}}
+    res.status(201).json({id,createdAt});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.get('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
   const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
