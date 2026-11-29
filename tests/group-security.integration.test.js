@@ -36,13 +36,17 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const suffix = randomBytes(5).toString('hex');
   async function register(label) {
     const username = `${label}_${suffix}`;
+    const password = `Strong-Test-Password-${randomUUID()}!`;
+    const deviceId = randomUUID();
     const response = await fetch(`${base}/api/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         username,
-        password: `Strong-Test-Password-${randomUUID()}!`,
+        password,
         publicKey: randomBytes(48).toString('base64'),
+        deviceId,
+        deviceName: 'CI test device',
         recoveryKey: randomBytes(32).toString('base64'),
         recoveryVault: randomBytes(48).toString('base64'),
         passwordVault: randomBytes(48).toString('base64')
@@ -50,7 +54,7 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     });
     assert.equal(response.status, 201, `registration failed for ${username}`);
     const body = await response.json();
-    return { username, token: body.token };
+    return { username, token: body.token, password, deviceId, publicKey: undefined };
   }
   async function api(path, token, method='GET', body) {
     const response = await fetch(`${base}${path}`, {
@@ -64,6 +68,25 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const alice = await register('alice');
   const bob = await register('bob');
   const outsider = await register('out');
+
+  const secondDeviceId = randomUUID();
+  const secondLogin = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: {'content-type':'application/json'},
+    body: JSON.stringify({username:alice.username,password:alice.password,deviceId:secondDeviceId,deviceName:'Second CI device'})
+  });
+  assert.equal(secondLogin.status,200,'same account can establish a second device session');
+  const secondDeviceSession = await secondLogin.json();
+  const deviceList = await api('/api/devices',alice.token);
+  assert.equal(deviceList.status,200);
+  assert.equal(deviceList.body.devices.length,2,'both active devices are listed');
+  assert.equal(deviceList.body.devices.filter(d=>d.current).length,1,'current device is identified');
+  const revokedDevice = await api(`/api/devices/${secondDeviceId}`,alice.token,'DELETE',{});
+  assert.equal(revokedDevice.status,200,'account can revoke a different device');
+  const revokedSession = await api('/api/me',secondDeviceSession.token);
+  assert.equal(revokedSession.status,401,'revoked device sessions are rejected');
+  const remainingDevices = await api('/api/devices',alice.token);
+  assert.equal(remainingDevices.body.devices.length,1,'revoked device disappears from active device list');
 
   const created = await api('/api/groups', alice.token, 'POST', {
     name: 'Security test group', members: [bob.username]
