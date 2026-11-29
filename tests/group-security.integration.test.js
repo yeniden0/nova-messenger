@@ -159,6 +159,12 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const revokedKeyEnroll = await api('/api/devices/me/message-key',secondDeviceSession.token,'PUT',{publicKey:secondDeviceMessageKey});
   assert.equal(revokedKeyEnroll.status,401,'revoked device cannot enroll or update a message key');
 
+  const sendBeforeRecipientEnrollment = await api('/api/messages/device-envelopes',alice.token,'POST',{
+    to:bob.username,
+    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')}],
+    senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:pairedDeviceId,ciphertext:randomBytes(64).toString('base64')}]
+  });
+  assert.equal(sendBeforeRecipientEnrollment.status,409,'sender cannot silently omit an active recipient device without a message key');
   const bobMessageKey = randomBytes(32).toString('base64url');
   const bobKeyEnroll = await api('/api/devices/me/message-key',bob.token,'PUT',{publicKey:bobMessageKey});
   assert.equal(bobKeyEnroll.status,200,'recipient device enrolls its own message key');
