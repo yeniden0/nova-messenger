@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import sodium from 'libsodium-wrappers';
+import sodium from 'libsodium-wrappers-sumo';
 
 const API = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/$/, '');
 const APP_LINK_BASE = (process.env.EXPO_PUBLIC_APP_LINK_BASE || API).replace(/\/$/, '');
@@ -52,6 +52,116 @@ export default function Home() {
     if (!response.ok) throw new Error(data.error || `Sunucu hatası (${response.status})`);
     return data;
   }, []);
+
+  const getDeviceId = async () => {
+    let id = await SecureStore.getItemAsync('nova_device_id');
+    if (!id) {
+      const bytes = sodium.randombytes_buf(16) as Uint8Array;
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+      id = `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+      await SecureStore.setItemAsync('nova_device_id', id);
+    }
+    return id;
+  };
+
+  const getDeviceName = () => `NOVA ${Platform.OS} ${String(Platform.Version)}`.slice(0, 80);
+
+  const makePasswordVault = async (secret: Uint8Array, passwordText: string) => {
+    const salt = sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
+    const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+    const opsLimit = sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE;
+    const memLimit = sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE;
+    const key = sodium.crypto_pwhash(
+      sodium.crypto_secretbox_KEYBYTES,
+      sodium.from_string(passwordText),
+      salt,
+      opsLimit,
+      memLimit,
+      sodium.crypto_pwhash_ALG_ARGON2ID13
+    );
+    try {
+      const cipher = sodium.crypto_secretbox_easy(secret, nonce, key);
+      return JSON.stringify({ v: 2, kdf: 'argon2id13', opsLimit, memLimit, salt: b64(salt), nonce: b64(nonce), cipher: b64(cipher) });
+    } finally {
+      sodium.memzero(key);
+    }
+  };
+
+  const openPasswordVault = async (vaultText: string, passwordText: string) => {
+    const vault = JSON.parse(vaultText);
+    if (vault?.v !== 2 || vault?.kdf !== 'argon2id13' ||
+        vault.opsLimit !== sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE ||
+        vault.memLimit !== sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE) {
+      throw new Error('Bu cihaz eski parola kasası biçimini açamıyor. Kurtarma anahtarını kullanın.');
+    }
+    const key = sodium.crypto_pwhash(
+      sodium.crypto_secretbox_KEYBYTES,
+      sodium.from_string(passwordText),
+      unb64(vault.salt),
+      vault.opsLimit,
+      vault.memLimit,
+      sodium.crypto_pwhash_ALG_ARGON2ID13
+    );
+    try {
+      const clear = sodium.crypto_secretbox_open_easy(unb64(vault.cipher), unb64(vault.nonce), key);
+      if (!clear) throw new Error('Şifreleme anahtarı açılamadı. Şifrenizi kontrol edin.');
+      return clear as Uint8Array;
+    } finally {
+      sodium.memzero(key);
+    }
+  };
+
+  const ensureDeviceMessageKey = async () => {
+    await sodium.ready;
+    const current = meRef.current;
+    if (!current) throw new Error('Önce oturum açın.');
+    const deviceId = await getDeviceId();
+    const publicStorageKey = `nova_message_public_${deviceId}`;
+    const privateStorageKey = `nova_message_private_${deviceId}`;
+    let publicKey = await SecureStore.getItemAsync(publicStorageKey);
+    let privateKeyValue = await SecureStore.getItemAsync(privateStorageKey);
+    if (Boolean(publicKey) !== Boolean(privateKeyValue)) {
+      throw new Error('Cihaz mesaj anahtarı kaydı eksik. Güvenlik nedeniyle otomatik yenilenmedi.');
+    }
+    const registry = await api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET');
+    const serverDevice = (registry.devices || []).find((device: any) => device.id === deviceId);
+    if (!serverDevice) throw new Error('Bu cihaz sunucu kayıtlarında etkin değil.');
+    if (!publicKey && serverDevice.publicKey) {
+      throw new Error('Sunucuda bu cihaza ait anahtar var ancak yerel özel anahtar bulunamadı.');
+    }
+    if (publicKey && serverDevice.publicKey && publicKey !== serverDevice.publicKey) {
+      throw new Error('Yerel ve sunucu cihaz anahtarları uyuşmuyor.');
+    }
+    if (!publicKey) {
+      const pair = sodium.crypto_box_keypair();
+      publicKey = b64(pair.publicKey);
+      privateKeyValue = b64(pair.privateKey);
+      await SecureStore.setItemAsync(privateStorageKey, privateKeyValue);
+      await SecureStore.setItemAsync(publicStorageKey, publicKey);
+    }
+    await api('/api/devices/me/message-key', { publicKey }, 'PUT');
+    return { deviceId, publicKey };
+  };
+
+  const decryptMessagePacket = async (packet: any) => {
+    if (packet.deviceEnvelope) {
+      const deviceId = await getDeviceId();
+      const publicKey = await SecureStore.getItemAsync(`nova_message_public_${deviceId}`);
+      const secretKey = await SecureStore.getItemAsync(`nova_message_private_${deviceId}`);
+      if (!publicKey || !secretKey) throw new Error('Bu cihazın mesaj anahtarı bulunamadı.');
+      const clear = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(publicKey), unb64(secretKey));
+      if (!clear) throw new Error('Cihaz mesaj zarfı açılamadı.');
+      return sodium.to_string(clear);
+    }
+    const current = meRef.current;
+    const secret = privateRef.current;
+    if (!current || !secret) throw new Error('Eski mesajı açmak için hesap anahtarı gerekli.');
+    const clear = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(current.publicKey), unb64(secret));
+    if (!clear) throw new Error('Eski mesaj çözülemedi.');
+    return sodium.to_string(clear);
+  };
 
   const storeSession = async (newToken: string, user: User, secret: string) => {
     tokenRef.current = newToken;
