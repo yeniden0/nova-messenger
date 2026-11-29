@@ -322,7 +322,7 @@ async function sendEncryptedMediaFile(file,type){
  }catch(error){
   if(uploaded?.id){try{await api('/media/encrypted/'+encodeURIComponent(uploaded.id),{},'DELETE')}catch{}}
   throw error;
- }
+ }finally{sodium.memzero(key)}
 }
 $('videoFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;try{if(!file.type.startsWith('video/'))throw Error('Lütfen bir video dosyası seçin.');const duration=await new Promise((resolve,reject)=>{const probe=document.createElement('video'),url=URL.createObjectURL(file);const cleanup=()=>{probe.removeAttribute('src');probe.load();URL.revokeObjectURL(url)};probe.preload='metadata';probe.onloadedmetadata=()=>{const seconds=probe.duration;cleanup();if(!Number.isFinite(seconds)||seconds<=0)reject(Error('Video süresi okunamadı.'));else resolve(seconds)};probe.onerror=()=>{cleanup();reject(Error('Video dosyası açılamadı.'))};probe.src=url});if(duration>30)throw Error('Bu sürümde en fazla 30 saniyelik video gönderebilirsiniz.');await sendEncryptedMediaFile(file,'video')}catch(err){showMsg('Video gönderilemedi: '+err.message,true)}};
 $('photoFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;try{if(!file.type.startsWith('image/'))throw Error('Lütfen bir fotoğraf seçin.');await sendEncryptedMediaFile(file,'image')}catch(err){showMsg('Fotoğraf gönderilemedi: '+err.message,true)}};
