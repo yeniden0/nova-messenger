@@ -133,4 +133,18 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     envelopes: [alice, bob, outsider].map(user => ({username:user.username,ciphertext:randomBytes(64).toString('base64')}))
   });
   assert.equal(newEpoch.status, 200, 'admin can rotate keys for the updated roster');
+
+  const newcomerOldKey = await api(`/api/groups/${groupId}/keys/1`, outsider.token);
+  assert.equal(newcomerOldKey.status, 404, 'new members must not receive historical epoch keys');
+
+  const leave = await api(`/api/groups/${groupId}/members/${outsider.username}`, outsider.token, 'DELETE');
+  assert.equal(leave.status, 200, 'member can leave the group');
+  const departedKey = await api(`/api/groups/${groupId}/keys/3`, outsider.token);
+  assert.equal(departedKey.status, 404, 'departed members cannot retrieve epoch keys from the server');
+
+  const postRemovalRotation = await api(`/api/groups/${groupId}/keys`, alice.token, 'POST', {
+    epoch: 5,
+    envelopes: [alice, bob].map(user => ({username:user.username,ciphertext:randomBytes(64).toString('base64')}))
+  });
+  assert.equal(postRemovalRotation.status, 200, 'admin can rotate keys after member departure');
 });
