@@ -148,7 +148,7 @@ const bubble=(text,mine,at,message={})=>{const d=document.createElement('div');d
   const media=await api('/media/encrypted/'+encodeURIComponent(payload.attachmentId),undefined,'GET');
   const binary=atob(media.ciphertext),cipher=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)cipher[i]=binary.charCodeAt(i);
   const key=await crypto.subtle.importKey('raw',unb64(payload.key),{name:'AES-GCM'},false,['decrypt']);
-  const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(payload.iv)},key,cipher);
+  const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(payload.iv),additionalData:new TextEncoder().encode(payload.attachmentId)},key,cipher);
   const blob=new Blob([clear],{type:payload.mimeType||media.mimeType||'application/octet-stream'}),url=URL.createObjectURL(blob);
   loading.remove();
   if(payload.type==='image'){const img=document.createElement('img');img.src=url;img.alt='Uçtan uca şifreli fotoğraf';img.loading='lazy';img.style.cssText='display:block;max-width:min(100%,320px);max-height:420px;border-radius:9px;object-fit:contain';t.append(img)}
@@ -293,12 +293,13 @@ async function sendEncryptedMediaFile(file,type){
  const mime=file.type||'application/octet-stream';
  if(!/^(image|video|application|audio)\//i.test(mime))throw Error('Desteklenmeyen dosya türü.');
  showMsg('Dosya cihazınızda şifreleniyor…');
+ const attachmentId=crypto.randomUUID();
  const key=crypto.getRandomValues(new Uint8Array(32)),iv=crypto.getRandomValues(new Uint8Array(12));
- const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,await file.arrayBuffer()));
+ const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(attachmentId)},key,await file.arrayBuffer()));
  const toBase64=bytes=>{let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(binary)};
  let uploaded=null;
  try{
-  uploaded=await api('/media/encrypted',{ciphertext:toBase64(encrypted),mimeType:mime});
+  uploaded=await api('/media/encrypted',{id:attachmentId,ciphertext:toBase64(encrypted),mimeType:mime});
   const [recipientDevices,senderDevices]=await Promise.all([
    api('/users/'+encodeURIComponent(peer)+'/devices',undefined,'GET'),
    api('/users/'+encodeURIComponent(me.username)+'/devices',undefined,'GET')
