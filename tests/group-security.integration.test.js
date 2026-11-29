@@ -86,6 +86,8 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   assert.equal(cancelled.status,200,'owner can cancel a pending pairing request');
   const cancelledPending=await api('/api/devices/pairing/pending',alice.token);
   assert.equal(cancelledPending.body.requests.some(item=>item.id===cancelledDeviceId),false,'cancelled request disappears from pending list');
+  const activeAfterCancel=await api('/api/devices',alice.token);
+  assert.equal(activeAfterCancel.body.devices.some(item=>item.id===cancelledDeviceId),false,'cancelled device is revoked and excluded from active devices');
   const cancelledComplete=await fetch(`${base}/api/devices/pairing/${cancelledDeviceId}/complete`,{
     method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({pairingToken:cancelledStart.body.pairingToken})
@@ -96,6 +98,8 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     envelope:randomBytes(64).toString('base64')
   });
   assert.equal(pairingApproval.status,200,'existing device can approve opaque key envelope');
+  const approvedPending=await api('/api/devices/pairing/pending',alice.token);
+  assert.equal(approvedPending.body.requests.some(item=>item.id===pairedDeviceId),true,'approved handoff remains cancellable until token completion');
   const pairingComplete=await fetch(`${base}/api/devices/pairing/${pairedDeviceId}/complete`,{
     method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({pairingToken:pairingStart.body.pairingToken})
