@@ -1423,6 +1423,21 @@ const s = StyleSheet.create({
     paddingVertical: 12
   },
   link: { color: '#5268ee', fontWeight: '700' },
+  groupPanel: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 10,
+    marginTop: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#e1e5ef'
+  },
+  groupList: { gap: 8, paddingVertical: 8 },
+  groupChip: { backgroundColor: '#edf0ff', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, minWidth: 100 },
+  groupChipText: { color: '#28345e', fontWeight: '800' },
+  groupChipMeta: { color: '#687086', fontSize: 11, marginTop: 2 },
+  groupCreateButton: { backgroundColor: '#5268ee', padding: 11, borderRadius: 10, alignItems: 'center' },
+  groupSender: { color: '#5268ee', fontSize: 11, fontWeight: '800', marginBottom: 4 },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   smallButton: {
     backgroundColor: '#5268ee',
