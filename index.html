@@ -322,6 +322,38 @@ async function sendGroupText(text){
 $('newGroup').onclick=()=>void createGroup();
 let sendingText=false;$('send').onclick=async()=>{const input=$('draft'),text=input.value.trim();if(!text||(!peer&&!activeGroupId)||sendingText)return;const btn=$('send');sendingText=true;input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));try{btn.disabled=true;btn.textContent='Gönderiliyor…';if(activeGroupId){await sendGroupText(text);showMsg('Grup mesajı şifrelenerek gönderildi.')}else{await ensureDeviceMessageKey();const [recipientDevices,senderDevices,local]=await Promise.all([api('/users/'+encodeURIComponent(peer)+'/devices',undefined,'GET'),api('/users/'+encodeURIComponent(me.username)+'/devices',undefined,'GET'),getDeviceMessagePrivateKey()]);const missing=[...recipientDevices.devices,...senderDevices.devices].filter(d=>!d.publicKey);if(missing.length)throw Error('Gönderenin veya alıcının etkin cihazlarından bazılarında yeni mesaj anahtarı yok. O cihazlarda NOVA oturumunu açıp güncelleyin.');const plain=sodium.from_string(text);const recipientEnvelopes=recipientDevices.devices.map(d=>({deviceId:d.id,ciphertext:b64(sodium.crypto_box_seal(plain,unb64(d.publicKey)))}));const senderEnvelopes=senderDevices.devices.map(d=>({deviceId:d.id,ciphertext:b64(sodium.crypto_box_seal(plain,unb64(d.publicKey)))}));const d=await api('/messages/device-envelopes',{to:peer,recipientEnvelopes,senderEnvelopes});saveMessage(peer,{id:d.id,text,mine:true,createdAt:d.createdAt});showMsg('Mesaj cihazlara ayrı ayrı şifrelenerek gönderildi.')}}catch(e){if(!input.value)input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));showMsg('Mesaj gönderilemedi: '+(e?.message||String(e)),true)}finally{sendingText=false;btn.disabled=false;btn.textContent='Gönder'}};$('draft').addEventListener('input',()=>{if(!peer||activeGroupId||!ws||ws.readyState!==WebSocket.OPEN)return;const now=Date.now();if(now-lastTypingSent<900)return;lastTypingSent=now;ws.send(JSON.stringify({type:'typing',to:peer,active:$('draft').value.length>0}))});
 $('draft').addEventListener('keydown',e=>{if((e.key==='Enter'||e.keyCode===13)&&!e.shiftKey&&!e.isComposing){e.preventDefault();e.stopPropagation();if(!sendingText)$('send').click()}});
+async function sendEncryptedGroupMediaFile(file,type){
+ if(!file||!activeGroupId)throw Error('Önce bir grup sohbeti açın.');
+ if(file.size>7*1024*1024)throw Error('Bu sürümde dosya en fazla 7 MB olabilir.');
+ const mime=file.type||'application/octet-stream';
+ if(!/^(image|video|application|audio)\\//i.test(mime))throw Error('Desteklenmeyen dosya türü.');
+ if(!activeGroupKey)throw Error('Grup şifreleme anahtarı yüklenmedi; sohbeti yeniden açın.');
+ showMsg('Grup medyası cihazınızda şifreleniyor…');
+ await ensureDeviceMessageKey();
+ const attachmentId=crypto.randomUUID();
+ const key=sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+ const nonce=sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+ const encrypted=sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+  new Uint8Array(await file.arrayBuffer()),sodium.from_string(attachmentId),null,nonce,key
+ );
+ const toBase64=bytes=>sodium.to_base64(bytes,sodium.base64_variants.ORIGINAL);
+ let uploaded=null;
+ try{
+  uploaded=await api('/media/encrypted',{id:attachmentId,ciphertext:toBase64(encrypted),mimeType:mime});
+  const mediaPayload={v:2,alg:'xchacha20poly1305-ietf',type,attachmentId:uploaded.id,key:b64(key),nonce:b64(nonce),mimeType:mime,name:file.name||('nova-'+type)};
+  const groupNonce=sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+  const groupCipher=sodium.crypto_secretbox_easy(sodium.from_string(JSON.stringify(mediaPayload)),groupNonce,activeGroupKey);
+  const groupPayload=sodium.from_string(JSON.stringify({v:2,epoch:activeGroupKeyEpoch,nonce:b64(groupNonce),ciphertext:b64(groupCipher)}));
+  const devices=await getGroupActiveDevices(activeGroupMembers);
+  const envelopes=devices.map(device=>({deviceId:device.id,ciphertext:b64(sodium.crypto_box_seal(groupPayload,unb64(device.publicKey)))}));
+  const sent=await api('/groups/'+encodeURIComponent(activeGroupId)+'/device-messages',{envelopes,attachmentIds:[uploaded.id]});
+  saveMessage('group_'+activeGroupId,{id:sent.id,text:JSON.stringify(mediaPayload),mine:true,createdAt:sent.createdAt,sender:me.username,keyEpoch:sent.keyEpoch});
+  showMsg('Grup medyası uçtan uca şifrelenerek cihazlara gönderildi.');
+ }catch(error){
+  if(uploaded?.id){try{await api('/media/encrypted/'+encodeURIComponent(uploaded.id),{},'DELETE')}catch{}}
+  throw error;
+ }finally{sodium.memzero(key)}
+}
 async function sendEncryptedMediaFile(file,type){
  if(!file||!peer)throw Error('Önce bir bire bir sohbet açın.');
  if(file.size>7*1024*1024)throw Error('Bu sürümde dosya en fazla 7 MB olabilir.');
@@ -342,7 +374,7 @@ async function sendEncryptedMediaFile(file,type){
   ]);
   if([...recipientDevices.devices,...senderDevices.devices].some(d=>!d.publicKey))
    throw Error('Gönderenin veya alıcının etkin cihazlarından birinde mesaj anahtarı yok.');
-  const payload={v:1,type,attachmentId:uploaded.id,key:b64(key),iv:b64(iv),mimeType:mime,name:file.name||('nova-'+type)};
+  const payload={v:2,alg:'xchacha20poly1305-ietf',type,attachmentId:uploaded.id,key:b64(key),nonce:b64(nonce),mimeType:mime,name:file.name||('nova-'+type)};
   const plain=sodium.from_string(JSON.stringify(payload));
   const recipientEnvelopes=recipientDevices.devices.map(d=>({deviceId:d.id,ciphertext:b64(sodium.crypto_box_seal(plain,unb64(d.publicKey)))}));
   const senderEnvelopes=senderDevices.devices.map(d=>({deviceId:d.id,ciphertext:b64(sodium.crypto_box_seal(plain,unb64(d.publicKey)))}));
