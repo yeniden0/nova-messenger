@@ -101,3 +101,13 @@ Grup sohbetlerinde üyelik değişikliği artık yeni bir anahtar dönemi gerekt
 - Eski dönem zarfları yeni katılanlara verilmez. Gruptan çıkarılan kullanıcı artık sunucudan eski dönem anahtarı alamaz; ancak daha önce cihazına indirdiği anahtarları veya mesajları uzaktan silmek mümkün değildir.
 
 Bu tasarım grup üyeliği değişiminde anahtar yenilemeyi zorunlu kılar; Signal Protocol/MLS değildir, ileriye dönük gizlilik (forward secrecy) veya bağımsız kriptografik denetim iddiası taşımaz. Anahtar yöneticisinin cihazı ele geçirilirse veya anahtarları dışarı aktarırsa sunucu bunu engelleyemez.
+
+### Çoklu cihaz oturumları
+
+- Her tarayıcı/uygulama kurulumu için bir cihaz kimliği oluşturulur ve oturum bu kimliğe bağlanır.
+- Aynı kullanıcı hesabı birden fazla cihazdan açılabilir; WebSocket bağlantıları cihaz bazında tutulur ve gelen mesajlar, teslim/okundu bildirimleri ile grup olayları kullanıcının bağlı cihazlarına dağıtılır.
+- `GET /api/devices` etkin cihazları ve son görülme zamanını listeler.
+- `DELETE /api/devices/:id` başka bir cihazın oturumlarını iptal eder; aktif cihazın kendisini bu uç noktadan kaldırması engellenir.
+- Cihaz oturumu iptal edildiğinde sonraki API istekleri ve yeni WebSocket bağlantıları reddedilir.
+
+**Güvenlik sınırı:** Bu ilk sürüm bağımsız cihaz anahtarları veya cihazlar arası ayrı anahtar anlaşması uygulamaz. Her cihaz, hesap şifresiyle açılan aynı hesap özel anahtarını kullanır; cihazlar arası senkronizasyon bu ortak hesap anahtarına dayanır. Bu nedenle bağımsız cihaz kimliği/anahtarı, cihaz doğrulama QR akışı ve cihaz bazlı anahtar iptali henüz yoktur. Bir cihazın özel anahtarı ele geçirilirse o hesaba ait şifreli içerik risk altındadır.
