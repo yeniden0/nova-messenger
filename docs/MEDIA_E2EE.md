@@ -5,8 +5,8 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 
 ## Data flow
 
-1. The browser generates a random 256-bit AES-GCM key, a fresh 96-bit IV, and a random attachment UUID.
-2. The browser encrypts the file locally with Web Crypto AES-GCM. The attachment UUID is authenticated as additional authenticated data (AAD), so ciphertext cannot be moved to another attachment identifier without decryption failure.
+1. The browser generates a random 256-bit XChaCha20-Poly1305 key and a fresh 192-bit nonce, and a random attachment UUID.
+2. The browser encrypts the file locally with libsodium XChaCha20-Poly1305 AEAD. The attachment UUID is authenticated as additional authenticated data (AAD), so ciphertext cannot be moved to another attachment identifier without decryption failure.
 3. Only the encrypted bytes are uploaded to `POST /api/media/encrypted`. The server stores the opaque bytes in PostgreSQL `BYTEA`; it never receives the media key or plaintext file.
 4. The browser puts the attachment UUID, AES key, IV, MIME type and display filename in a small JSON payload, then seals that payload separately to every active sender and recipient device message public key.
 5. `POST /api/messages/device-envelopes` validates complete device coverage and verifies that each attachment belongs to the authenticated sender. Message metadata, device envelopes and attachment links commit in one transaction.
@@ -24,9 +24,9 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 ## Security properties and limits
 
 - The server stores opaque ciphertext and cannot decrypt media using server-held data.
-- The file key and IV are included only in the per-device sealed-box message payload, not in the upload request.
+- The file key and nonce are included only in the per-device sealed-box message payload, not in the upload request.
 - Download authorization is device-specific and requires a stored message envelope for the requesting device.
-- AES-GCM authenticates the encrypted file and its attachment identifier. The message envelope protects the file key and metadata.
+- XChaCha20-Poly1305 authenticates the encrypted file and its attachment identifier. Web clients retain a read-only compatibility branch for earlier AES-GCM media payloads. The message envelope protects the file key and metadata.
 - The current implementation buffers each file in browser memory and sends one encrypted object; it is not a streaming/resumable upload protocol.
 - PostgreSQL stores media bytes directly. A dedicated object-storage backend, quotas, retention policy, abuse controls and lifecycle cleanup still need production design.
 - This web increment does not implement Expo/React Native media encryption. Group media is not migrated. The legacy media path remains for older clients and must be retired only after mobile and group migration.
