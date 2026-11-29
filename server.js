@@ -42,6 +42,8 @@ app.use('/api', rateLimit({ windowMs: 60_000, limit: 100, standardHeaders: true,
 const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla giriş denemesi. Lütfen biraz bekleyip tekrar deneyin.' } });
 const registerLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla hesap oluşturma denemesi. Daha sonra tekrar deneyin.' } });
 const recoveryLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla kurtarma denemesi. Lütfen biraz bekleyip tekrar deneyin.' } });
+const pairingCreateLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla cihaz eşleştirme isteği. Daha sonra tekrar deneyin.' } });
+const pairingCompleteLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 15, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla eşleştirme kodu denemesi. Daha sonra tekrar deneyin.' } });
 app.get('/', (req, res) => {
 
   res.sendFile('index.html', {
@@ -259,7 +261,7 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
 }));
 
 // Device pairing: the server relays only a sealed-box envelope; it never receives a plaintext account key.
-app.post('/api/devices/pairing',auth,asyncRoute(async(req,res)=>{
+app.post('/api/devices/pairing',pairingCreateLimiter,auth,asyncRoute(async(req,res)=>{
  const data=z.object({deviceId:z.string().uuid(),deviceName:z.string().trim().min(1).max(80),devicePublicKey:publicKeySchema}).parse(req.body);
  if(data.deviceId===req.deviceId)return res.status(400).json({error:'Bu cihaz zaten bağlı.'});
  const token=newToken();
@@ -277,6 +279,12 @@ app.get('/api/devices/pairing/pending',auth,asyncRoute(async(req,res)=>{
  ORDER BY created_at DESC`,[req.user.id]);
  res.json({requests:q.rows});
 }));
+app.delete('/api/devices/pairing/:id',auth,asyncRoute(async(req,res)=>{
+ const result=await db.query(`UPDATE devices SET pairing_token_hash=NULL,pairing_expires_at=NULL,pairing_envelope=NULL,paired_at=NULL,device_public_key=NULL
+ WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND pairing_token_hash IS NOT NULL AND paired_at IS NULL RETURNING id`,[req.params.id,req.user.id]);
+ if(!result.rowCount)return res.status(404).json({error:'İptal edilebilir bekleyen eşleştirme isteği bulunamadı.'});
+ res.json({ok:true});
+}));
 app.post('/api/devices/pairing/:id/approve',auth,asyncRoute(async(req,res)=>{
  const data=z.object({envelope:z.string().min(20).max(20000)}).parse(req.body);
  const result=await db.query(`UPDATE devices SET pairing_envelope=$1,paired_at=now(),last_seen_at=now()
@@ -285,7 +293,7 @@ app.post('/api/devices/pairing/:id/approve',auth,asyncRoute(async(req,res)=>{
  if(!result.rowCount)return res.status(404).json({error:'Eşleştirme isteği bulunamadı veya süresi doldu.'});
  res.json({ok:true});
 }));
-app.post('/api/devices/pairing/:id/complete',asyncRoute(async(req,res)=>{
+app.post('/api/devices/pairing/:id/complete',pairingCompleteLimiter,asyncRoute(async(req,res)=>{
  const data=z.object({pairingToken:z.string().min(30).max(100)}).parse(req.body);
  const client=await db.connect();
  try{
