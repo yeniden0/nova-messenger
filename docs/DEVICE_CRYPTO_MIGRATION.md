@@ -173,4 +173,4 @@ The feature branch now also implements the first end-to-end server/client path f
 - Expo sends and receives direct messages through per-device sealed-box envelopes and can read legacy account-key messages through the compatibility path.
 - Web and Expo media payload v2 uses XChaCha20-Poly1305 AEAD. Web retains read compatibility for earlier AES-GCM v1 media; native v1 media reading is not implemented.
 - Media is uploaded once as opaque ciphertext in PostgreSQL BYTEA for this prototype. Production object storage, quota/retention policy, streaming uploads, physical-device tests and independent review remain required.
-- Group device envelopes, group media, pairing migration and encrypted history transfer remain outstanding.
+- Web group key distribution and group-message fanout now use per-device envelopes. Group membership changes, device enrollment and device revocation force a new group epoch; removed devices/members lose server-side group envelopes. Native mobile group UI, group media, pairing migration and encrypted history transfer remain outstanding.
