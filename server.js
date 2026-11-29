@@ -44,6 +44,7 @@ const registerLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 5, standardHea
 const recoveryLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla kurtarma denemesi. Lütfen biraz bekleyip tekrar deneyin.' } });
 const pairingCreateLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla cihaz eşleştirme isteği. Daha sonra tekrar deneyin.' } });
 const pairingCompleteLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 15, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla eşleştirme kodu denemesi. Daha sonra tekrar deneyin.' } });
+const mediaUploadLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: true, legacyHeaders: false, message: { error: 'Çok fazla medya yükleme isteği. Daha sonra tekrar deneyin.' } });
 app.get('/', (req, res) => {
 
   res.sendFile('index.html', {
@@ -552,7 +553,7 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
   } finally { client.release(); }
 }));
 // Encrypted media is uploaded once as opaque bytes. Its decryption key belongs inside device envelopes only.
-app.post('/api/media/encrypted', auth, asyncRoute(async (req, res) => {
+app.post('/api/media/encrypted', mediaUploadLimiter, auth, asyncRoute(async (req, res) => {
   if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
   const data = z.object({
     id: z.string().uuid(),
@@ -598,7 +599,7 @@ app.get('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
     FROM encrypted_attachments a
     JOIN message_attachments ma ON ma.attachment_id=a.id
     JOIN messages m ON m.id=ma.message_id
-    JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2
+    JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2 AND env.recipient_user_id=$3
     WHERE a.id=$1 AND (m.sender_id=$3 OR m.recipient_id=$3)
     LIMIT 1
   `, [attachmentId, req.deviceId, req.user.id]);
