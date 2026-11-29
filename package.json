@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test:integration": "node --test tests/group-security.integration.test.js"
+    "test:integration": "node --test tests/*.integration.test.js"
   },
   "engines": {
     "node": ">=20"
