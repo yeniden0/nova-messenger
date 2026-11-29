@@ -312,6 +312,20 @@ wss.on('connection', ws => {
       if (message.type === 'ack' && typeof message.id === 'string') {
         await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2', [message.id, ws.userId]);
       }
+      if (message.type === 'call_signal' && typeof message.to === 'string' && message.signal && typeof message.signal === 'object') {
+        const rawSignal = JSON.stringify(message.signal);
+        if (rawSignal.length > 64000) return;
+        const signalType = message.signal.type;
+        if (!['offer','answer','ice','hangup','decline','busy'].includes(signalType)) return;
+        const target = await db.query('SELECT id, username FROM users WHERE username=$1', [message.to.toLowerCase()]);
+        if (!target.rowCount || target.rows[0].id === ws.userId) return;
+        const recipientSocket = sockets.get(target.rows[0].id);
+        if (recipientSocket?.readyState === WebSocket.OPEN) {
+          recipientSocket.send(JSON.stringify({ type: 'call_signal', from: (await db.query('SELECT username FROM users WHERE id=$1',[ws.userId])).rows[0]?.username || '', signal: message.signal }));
+        } else if (signalType === 'offer') {
+          ws.send(JSON.stringify({ type: 'call_signal', from: target.rows[0].username, signal: { type: 'unavailable' } }));
+        }
+      }
       if (message.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
     } catch { /* Geçersiz WS paketi yok sayılır. */ }
   });
