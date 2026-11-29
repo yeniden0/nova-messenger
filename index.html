@@ -355,7 +355,8 @@ async function sendEncryptedGroupMediaFile(file,type){
  }finally{sodium.memzero(key)}
 }
 async function sendEncryptedMediaFile(file,type){
- if(!file||!peer)throw Error('Önce bir bire bir sohbet açın.');
+ if(!file||(!peer&&!activeGroupId))throw Error('Önce bir sohbet açın.');
+ if(activeGroupId)return sendEncryptedGroupMediaFile(file,type);
  if(file.size>7*1024*1024)throw Error('Bu sürümde dosya en fazla 7 MB olabilir.');
  const mime=file.type||'application/octet-stream';
  if(!/^(image|video|application|audio)\//i.test(mime))throw Error('Desteklenmeyen dosya türü.');
