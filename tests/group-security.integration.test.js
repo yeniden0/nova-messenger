@@ -255,6 +255,55 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   assert.equal(initialStateAfterRotation.body.rotationRequired, false);
   assert.equal(typeof initialStateAfterRotation.body.ciphertext, 'string', 'current device receives its own group key envelope');
 
+  // Adding a new device to an existing group must invalidate the current group epoch.
+  const addedDeviceId = randomUUID();
+  const addedDeviceLogin = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: {'content-type':'application/json'},
+    body: JSON.stringify({
+      username: alice.username,
+      password: alice.password,
+      deviceId: addedDeviceId,
+      deviceName: 'New Alice group device'
+    })
+  });
+  assert.equal(addedDeviceLogin.status, 200, 'account can add a new device after group creation');
+  const addedDeviceSession = await addedDeviceLogin.json();
+  const addedDeviceKey = randomBytes(32).toString('base64url');
+  const addedDeviceEnroll = await api('/api/devices/me/message-key', addedDeviceSession.token, 'PUT', { publicKey: addedDeviceKey });
+  assert.equal(addedDeviceEnroll.status, 200, 'new device can enroll its own message key');
+  const stateAfterDeviceAdd = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(stateAfterDeviceAdd.body.rotationRequired, true, 'new device enrollment invalidates the group key epoch');
+  const blockedAfterDeviceAdd = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
+    envelopes: deviceEnvelopes()
+  });
+  assert.equal(blockedAfterDeviceAdd.status, 409, 'group sending is blocked until the new device receives a group key');
+  roster = (await api(`/api/groups/${groupId}/devices`, alice.token)).body.devices;
+  const rotationAfterDeviceAdd = await api(`/api/groups/${groupId}/device-keys`, alice.token, 'POST', {
+    epoch: stateAfterDeviceAdd.body.keyEpoch + 1,
+    envelopes: deviceEnvelopes()
+  });
+  assert.equal(rotationAfterDeviceAdd.status, 200, 'admin distributes a fresh group key to the expanded device roster');
+  const addedDeviceCurrentKey = await api(`/api/groups/${groupId}/device-keys/current`, addedDeviceSession.token);
+  assert.equal(addedDeviceCurrentKey.status, 200, 'new device receives its own group key envelope');
+  assert.equal(typeof addedDeviceCurrentKey.body.ciphertext, 'string');
+
+  // Revoking a device must erase its envelopes and force another group-key rotation.
+  const revokeAddedDevice = await api(`/api/devices/${addedDeviceId}`, alice.token, 'DELETE', {});
+  assert.equal(revokeAddedDevice.status, 200, 'account can revoke the newly added device');
+  const revokedAddedDeviceSession = await api('/api/me', addedDeviceSession.token);
+  assert.equal(revokedAddedDeviceSession.status, 401, 'revoked device session is no longer accepted');
+  const stateAfterDeviceRevoke = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(stateAfterDeviceRevoke.body.rotationRequired, true, 'device revocation invalidates the group key epoch');
+  roster = (await api(`/api/groups/${groupId}/devices`, alice.token)).body.devices;
+  assert.equal(roster.some(device => device.deviceId === addedDeviceId), false, 'revoked device is excluded from the active group roster');
+  const rotationAfterDeviceRevoke = await api(`/api/groups/${groupId}/device-keys`, alice.token, 'POST', {
+    epoch: stateAfterDeviceRevoke.body.keyEpoch + 1,
+    envelopes: deviceEnvelopes()
+  });
+  assert.equal(rotationAfterDeviceRevoke.status, 200, 'admin rotates the group key after device revocation');
+
+
   const duplicate = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
     envelopes: [...deviceEnvelopes(), deviceEnvelopes()[0]]
   });
