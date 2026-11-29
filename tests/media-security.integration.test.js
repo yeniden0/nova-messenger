@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import sodium from 'libsodium-wrappers-sumo';
 
 const databaseUrl = process.env.NOVA_TEST_DATABASE_URL;
 
@@ -72,16 +73,14 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   const recipient = await register('media_recipient');
   const outsider = await register('media_outsider');
 
+  await sodium.ready;
   const clearFixture = randomBytes(4096);
   const mediaId = randomUUID();
-  const mediaKey = randomBytes(32);
-  const mediaIv = randomBytes(12);
-  const encryptedFixture = await webcrypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: mediaIv, additionalData: new TextEncoder().encode(mediaId) },
-    mediaKey,
-    clearFixture
-  );
-  const opaqueCiphertext = Buffer.from(encryptedFixture).toString('base64');
+  const mediaKey = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+  const mediaNonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+  const mediaAad = sodium.from_string(mediaId);
+  const encryptedFixture = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(clearFixture, mediaAad, null, mediaNonce, mediaKey);
+  const opaqueCiphertext = sodium.to_base64(encryptedFixture, sodium.base64_variants.ORIGINAL);
   const uploaded = await api('/api/media/encrypted', sender.token, 'POST', {
     id: mediaId,
     ciphertext: opaqueCiphertext,
@@ -102,17 +101,13 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.equal(recipientDownload.status, 200, 'recipient device with a message envelope can download ciphertext');
   assert.equal(recipientDownload.body.ciphertext, opaqueCiphertext, 'server returns exact ciphertext without decrypting it');
   assert.equal(recipientDownload.body.mimeType, 'application/octet-stream');
-  const recovered = await webcrypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: mediaIv, additionalData: new TextEncoder().encode(mediaId) },
-    mediaKey,
-    Buffer.from(recipientDownload.body.ciphertext, 'base64')
+  const recovered = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+    null, sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), mediaAad, null, mediaNonce, mediaKey
   );
   assert.deepEqual(Buffer.from(recovered), clearFixture, 'authorized client can authenticate and decrypt the downloaded bytes');
-  await assert.rejects(webcrypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: mediaIv, additionalData: new TextEncoder().encode(randomUUID()) },
-    mediaKey,
-    Buffer.from(recipientDownload.body.ciphertext, 'base64')
-  ));
+  assert.throws(() => sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+    null, sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), sodium.from_string(randomUUID()), null, mediaNonce, mediaKey
+  ), 'attachment UUID is authenticated as AAD');
 
   const secondDeviceId = randomUUID();
   const secondDeviceLogin = await fetch(`${base}/api/login`, {
