@@ -212,11 +212,14 @@ export default function Home() {
     }
     if (!publicKey) {
       const pair = sodium.crypto_box_keypair();
-      publicKey = b64(pair.publicKey);
-      privateKeyValue = b64(pair.privateKey);
-      await SecureStore.setItemAsync(privateStorageKey, privateKeyValue);
-      await SecureStore.setItemAsync(publicStorageKey, publicKey);
+      const generatedPublicKey = b64(pair.publicKey);
+      const generatedPrivateKey = b64(pair.privateKey);
+      await SecureStore.setItemAsync(privateStorageKey, generatedPrivateKey);
+      await SecureStore.setItemAsync(publicStorageKey, generatedPublicKey);
+      publicKey = generatedPublicKey;
+      privateKeyValue = generatedPrivateKey;
     }
+    if (!publicKey || !privateKeyValue) throw new Error('Cihaz mesaj anahtarı oluşturulamadı.');
     await api('/api/devices/me/message-key', { publicKey }, 'PUT');
     return { deviceId, publicKey };
   };
@@ -257,10 +260,11 @@ export default function Home() {
     let key = await SecureStore.getItemAsync(storageKey);
 
     if (!key) {
-      key = b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES));
-      await SecureStore.setItemAsync(storageKey, key);
+      const generatedKey = b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES));
+      await SecureStore.setItemAsync(storageKey, generatedKey);
+      key = generatedKey;
     }
-
+    if (!key) throw new Error('Yerel geçmiş anahtarı oluşturulamadı.');
     return unb64(key);
   };
 
