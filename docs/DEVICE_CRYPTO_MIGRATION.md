@@ -131,18 +131,15 @@ The feature branch now contains the additive Phase A server foundation:
 - `GET /api/users/:username/devices` publishes active, non-pending device IDs and message public keys. Revoked devices and uncompleted pairing requests are excluded.
 - Integration assertions cover successful enrollment, idempotency, overwrite rejection, malformed key rejection, lookup by another authenticated user, and removal from published keys after revocation.
 
-Not implemented yet:
-- Native mobile (Expo) generation/storage of a dedicated message key.
-- Device-specific ciphertext envelopes for direct messages.
-- Per-device pending delivery/history/WebSocket routing.
-- Migration of the existing pairing flow to approve a public key without transferring the legacy account private key.
+At the end of this increment, the remaining registry/pairing limitation is:
+- Migration of the existing pairing flow to approve a device public key without transferring the legacy account private key.
 
-Until those pieces land and are tested together, this endpoint is a registry foundation only. It does not change the existing message encryption path and must not be described as device-specific end-to-end encryption.
+Direct-message device envelopes, per-device pending delivery/history/WebSocket routing, and web/Expo device-key enrollment have since been implemented in this branch. Physical-device interoperability tests and independent review remain outstanding.
 
 
 ### Web client enrollment increment
 
-The browser client now generates a separate libsodium `crypto_box` key pair after session entry, stores the private key encrypted in IndexedDB using the existing non-extractable Web Crypto wrapping key, stores the public key locally, and registers it through `PUT /api/devices/me/message-key`. The private key is not sent to the server. If local public/private key state is incomplete, the client fails closed for enrollment rather than silently generating a replacement key. This remains browser-only; the Expo mobile client is not yet enrolled. The message send/receive path still uses the legacy account key until per-device envelopes are implemented.
+The browser client now generates a separate libsodium `crypto_box` key pair after session entry, stores the private key encrypted in IndexedDB using the existing non-extractable Web Crypto wrapping key, stores the public key locally, and registers it through `PUT /api/devices/me/message-key`. The private key is not sent to the server. If local public/private key state is incomplete, the client fails closed for enrollment rather than silently generating a replacement key. The Expo client now also generates and stores a dedicated per-installation message key in SecureStore and registers its public key through the same endpoint. New direct messages use per-device envelopes on both web and Expo clients; legacy messages remain readable through the account-key fallback.
 
 
 ## 10. Implemented direct-message envelope increment
@@ -157,8 +154,18 @@ The feature branch now also implements the first end-to-end server/client path f
 
 ### Remaining limitations
 
-- The native Expo mobile client has not yet been updated to generate, store or use device message keys. Until it is, a user with an active mobile device lacking a key cannot send through the new device-envelope path; the server rejects the send rather than silently omitting that device.
+- The Expo client now generates and stores device message keys and uses per-device envelopes for direct messages. It also shares the XChaCha20-Poly1305 v2 encrypted-media format with the web client. CI type-checking is configured, but native builds and physical-device interoperability have not yet been verified.
 - New devices do not automatically receive historical device-envelope messages created before they enrolled. No server-side re-encryption or plaintext backup is provided.
 - The old pairing protocol still transfers the shared account private key for legacy-message compatibility. Device message keys are distinct, but this does not yet give full account-key isolation.
 - The protocol uses libsodium sealed boxes; it is not Signal Protocol and has no Double Ratchet or forward secrecy.
 - Real two-physical-device browser/mobile tests and independent security review remain required.
+
+
+## 11. Expo client and shared media protocol increment
+
+- An Expo SDK 58 project shell now exists under `mobile/`, including package/app configuration, SecureStore, AsyncStorage, file/document/image pickers and a TypeScript CI check.
+- Native login, registration and recovery now send device identifiers and create device-bound sessions. Account password vault v2 uses libsodium Argon2id plus secretbox; the web client reads both v1 PBKDF2 and v2 Argon2id vaults.
+- Expo and web direct-message send/receive paths create sealed-box envelopes for every active sender and recipient device. Legacy account-key messages remain supported.
+- Web and Expo media payload v2 uses XChaCha20-Poly1305 AEAD, with the attachment UUID as additional authenticated data. The file key and nonce are carried inside the device envelope; the server stores opaque ciphertext and checks per-device authorization on download.
+- Earlier web AES-GCM media payload v1 remains readable in the web client only; native support is not implemented.
+- Group media, group device-key distribution, pairing migration, historical re-encryption, Double Ratchet, physical-device verification and independent security review remain outstanding.
