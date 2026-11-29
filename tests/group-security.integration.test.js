@@ -124,14 +124,6 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const pairedSession=await pairingComplete.json();
   const pairedMe=await api('/api/me',pairedSession.token);
   assert.equal(pairedMe.status,200,'paired device receives an authenticated session');
-  const pairedDeviceEnroll = await api('/api/devices/me/message-key', pairedSession.token, 'PUT', {
-    publicKey: randomBytes(32).toString('base64url')
-  });
-  assert.equal(pairedDeviceEnroll.status, 200, 'paired device enrolls its own message key');
-  const bobDeviceEnroll = await api('/api/devices/me/message-key', bob.token, 'PUT', {
-    publicKey: randomBytes(32).toString('base64url')
-  });
-  assert.equal(bobDeviceEnroll.status, 200, 'second group member enrolls a message key');
   const pairedDeviceMessageKey=randomBytes(32).toString('base64url');
   const pairedDeviceEnroll=await api('/api/devices/me/message-key',pairedSession.token,'PUT',{publicKey:pairedDeviceMessageKey});
   assert.equal(pairedDeviceEnroll.status,200,'paired device can enroll its own independent message key');
