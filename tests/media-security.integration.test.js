@@ -56,7 +56,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     const key = randomBytes(32).toString('base64url');
     const enrolled = await api('/api/devices/me/message-key', token, 'PUT', { publicKey: key });
     assert.equal(enrolled.status, 200);
-    return { username, token, deviceId };
+    return { username, token, deviceId, password };
   }
   async function api(path, token, method = 'GET', body) {
     const response = await fetch(`${base}${path}`, {
@@ -114,6 +114,22 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     Buffer.from(recipientDownload.body.ciphertext, 'base64')
   ));
 
+  const secondDeviceId = randomUUID();
+  const secondDeviceLogin = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      username: recipient.username,
+      password: recipient.password,
+      deviceId: secondDeviceId,
+      deviceName: 'Late linked device'
+    })
+  });
+  assert.equal(secondDeviceLogin.status, 200);
+  const secondDeviceSession = await secondDeviceLogin.json();
+  const lateDeviceDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, secondDeviceSession.token);
+  assert.equal(lateDeviceDownload.status, 404, 'a device added after message delivery has no retroactive media access');
+
   const senderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, sender.token);
   assert.equal(senderDownload.status, 200, 'sender device self-envelope permits download');
   const outsiderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, outsider.token);
@@ -126,6 +142,8 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     attachmentIds: [uploaded.body.id]
   });
   assert.equal(notOwned.status, 409, 'another account cannot attach an uploader-owned media object');
+  const linkedDelete = await api(`/api/media/encrypted/${uploaded.body.id}`, sender.token, 'DELETE');
+  assert.equal(linkedDelete.status, 404, 'linked media cannot be deleted through orphan cleanup');
 
   const orphanId = randomUUID();
   const orphan = await api('/api/media/encrypted', sender.token, 'POST', {
