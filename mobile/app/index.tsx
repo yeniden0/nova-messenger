@@ -61,6 +61,7 @@ function MediaBubble({ payload, token }: { payload: any; token: string }) {
         const safeName = String(payload.name || 'nova-file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
         const file = new File(Paths.cache, `${payload.attachmentId}-${safeName}`);
         if (file.exists) file.delete();
+        file.create({ intermediates: true });
         await file.write(clear);
         if (active) setUri(file.uri);
       } catch (cause: any) {
