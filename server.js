@@ -34,7 +34,7 @@ app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store, no-ca
 app.use(helmet({ contentSecurityPolicy: false }));
 const allowedOrigins = (process.env.ALLOWED_ORIGIN || '').split(',').map(x => x.trim()).filter(Boolean);
 app.use(cors({ origin: allowedOrigins.length ? allowedOrigins : false }));
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '14mb' }));
 app.use('/api', rateLimit({ windowMs: 60_000, limit: 100, standardHeaders: true, legacyHeaders: false }));
 // Keep authentication limits separate so a login attempt cannot consume
 // the registration or recovery allowance for the same browser/IP.
@@ -250,7 +250,7 @@ app.get('/api/messages/pending', auth, asyncRoute(async (req, res) => {
   res.json({ messages: q.rows });
 }));
 app.post('/api/messages', auth, asyncRoute(async (req, res) => {
-  const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(1800000), senderCiphertext: z.string().min(20).max(1800000).optional() }).parse(req.body);
+  const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(13000000), senderCiphertext: z.string().min(20).max(13000000).optional() }).parse(req.body);
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
   if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
