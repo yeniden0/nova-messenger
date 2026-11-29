@@ -183,7 +183,7 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   assert.equal(incompleteEnvelopeSet.status,400,'empty sender envelope set is rejected by schema');
   const completeEnvelopeSet = await api('/api/messages/device-envelopes',alice.token,'POST',{
     to:bob.username,
-    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')}],
+    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:bobSecondDeviceId,ciphertext:randomBytes(64).toString('base64')}],
     senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:pairedDeviceId,ciphertext:randomBytes(64).toString('base64')}]
   });
   assert.equal(completeEnvelopeSet.status,201,'complete per-device envelope set is accepted');
