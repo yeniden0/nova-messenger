@@ -40,6 +40,7 @@ function MediaBubble({ payload, token }: { payload: any; token: string }) {
 
   useEffect(() => {
     let active = true;
+    let cachedFile: File | null = null;
     (async () => {
       try {
         await sodium.ready;
@@ -58,20 +59,29 @@ function MediaBubble({ payload, token }: { payload: any; token: string }) {
         } finally {
           sodium.memzero(mediaKey);
         }
+        if (payload.type === 'image') {
+          if (active) setUri(`data:${payload.mimeType || data.mimeType || 'image/jpeg'};base64,${sodium.to_base64(clear, sodium.base64_variants.ORIGINAL)}`);
+          return;
+        }
         const safeName = String(payload.name || 'nova-file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
         const file = new File(Paths.cache, `${payload.attachmentId}-${safeName}`);
         if (file.exists) file.delete();
         file.create({ intermediates: true });
         await file.write(clear);
+        cachedFile = file;
         if (active) setUri(file.uri);
+        else file.delete();
       } catch (cause: any) {
         if (active) setError(cause?.message || 'Medya açılamadı.');
       } finally {
         if (active) setLoading(false);
       }
     })();
-    return () => { active = false; };
-  }, [payload.attachmentId, payload.key, payload.nonce, payload.name, token]);
+    return () => {
+      active = false;
+      if (cachedFile?.exists) cachedFile.delete();
+    };
+  }, [payload.attachmentId, payload.key, payload.nonce, payload.name, payload.type, payload.mimeType, token]);
 
   if (loading) return <Text style={s.mediaHint}>🔒 Şifreli medya açılıyor…</Text>;
   if (error) return <Text style={s.mediaError}>{error}</Text>;
