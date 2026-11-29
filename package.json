@@ -21,6 +21,6 @@
     "zod": "^3.24.1"
   },
   "devDependencies": {
-    "libsodium-wrappers-sumo": "^0.7.15"
+    "libsodium-wrappers": "^0.7.15"
   }
 }
