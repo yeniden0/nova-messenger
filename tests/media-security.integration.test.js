@@ -111,11 +111,11 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.equal(recipientDownload.body.ciphertext, opaqueCiphertext, 'server returns exact ciphertext without decrypting it');
   assert.equal(recipientDownload.body.mimeType, 'application/octet-stream');
   const recovered = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-    null, sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), mediaAad, null, mediaNonce, mediaKey
+    'uint8array', sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), mediaAad, null, mediaNonce, mediaKey
   );
   assert.deepEqual(Buffer.from(recovered), clearFixture, 'authorized client can authenticate and decrypt the downloaded bytes');
   assert.throws(() => sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-    null, sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), sodium.from_string(randomUUID()), null, mediaNonce, mediaKey
+    'uint8array', sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), sodium.from_string(randomUUID()), null, mediaNonce, mediaKey
   ));
 
   const secondDeviceId = randomUUID();
