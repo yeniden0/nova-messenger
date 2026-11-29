@@ -603,6 +603,7 @@ server.on('upgrade', async (req, socket, head) => {
     wss.handleUpgrade(req, socket, head, ws => {
       ws.userId = q.rows[0].user_id;
       ws.deviceId = q.rows[0].device_id || 'legacy';
+      if(q.rows[0].device_id)void db.query('UPDATE devices SET last_seen_at=now() WHERE id=$1',[q.rows[0].device_id]).catch(()=>{});
       wss.emit('connection', ws);
     });
   } catch { socket.destroy(); }
