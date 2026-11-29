@@ -43,5 +43,5 @@ This is a device-specific sealed-box envelope architecture using libsodium `cryp
 - Group messages and group key envelopes remain account/user-level; group device coverage is not implemented.
 - Native app builds and real iOS/Android device tests remain outstanding.
 - Physical multi-device tests must cover device enrollment, offline delivery, duplicate/replayed packets, revoked devices, late-added devices and recovery.
-- The legacy `/api/messages` path must be restricted by a version/capability policy before removing compatibility routes.
+- The legacy `/api/messages` direct-message route now returns HTTP 426 when either participant has an active enrolled device key. Compatibility remains only for accounts that have not enrolled a device message key; legacy group routes still need their own migration policy.
 - An independent cryptographic/security review is required before any production-grade E2EE claim.
