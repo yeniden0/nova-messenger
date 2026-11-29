@@ -16,6 +16,7 @@ Status: implemented in the `feature/group-device-e2ee` branch for the web client
 
 - Existing groups start in legacy mode. When an admin first opens a group in the updated web client, the client creates the first device-key epoch.
 - Existing legacy group messages and group-key envelopes remain readable through compatibility branches in the new device endpoints.
+- Messages created after device-mode migration are available only to devices that were active and received an envelope at send time. A later-added device does not gain historical device-envelope access automatically.
 - Once device encryption is enabled for a group, the old group-key and group-message APIs return HTTP 426 to prevent downgrade.
 - Adding a new active device makes the current group key incomplete. The API marks rotation required and blocks new group messages until an admin distributes a fresh epoch to all active devices.
 - Removing a member continues to require a key rotation. A removed member cannot fetch group history because membership is checked on every read.
