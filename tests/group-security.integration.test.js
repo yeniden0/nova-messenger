@@ -142,12 +142,19 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   assert.equal(deviceList.status,200);
   assert.equal(deviceList.body.devices.length,3,'original, paired, and second-login devices are listed');
   assert.equal(deviceList.body.devices.filter(d=>d.current).length,1,'current device is identified');
+  const secondDeviceMessageKey = randomBytes(32).toString('base64url');
+  const secondDeviceEnroll = await api('/api/devices/me/message-key',secondDeviceSession.token,'PUT',{publicKey:secondDeviceMessageKey});
+  assert.equal(secondDeviceEnroll.status,200,'second device can enroll its own independent message key');
   const revokedDevice = await api(`/api/devices/${secondDeviceId}`,alice.token,'DELETE',{});
   assert.equal(revokedDevice.status,200,'account can revoke a different device');
   const revokedSession = await api('/api/me',secondDeviceSession.token);
   assert.equal(revokedSession.status,401,'revoked device sessions are rejected');
   const remainingDevices = await api('/api/devices',alice.token);
   assert.equal(remainingDevices.body.devices.length,2,'revoked device disappears while original and paired devices remain');
+  const keysAfterRevocation = await api(`/api/users/${alice.username}/devices`,bob.token);
+  assert.equal(keysAfterRevocation.body.devices.some(device=>device.publicKey===secondDeviceMessageKey),false,'revoked device key is no longer published');
+  const revokedKeyEnroll = await api('/api/devices/me/message-key',secondDeviceSession.token,'PUT',{publicKey:secondDeviceMessageKey});
+  assert.equal(revokedKeyEnroll.status,401,'revoked device cannot enroll or update a message key');
 
   const created = await api('/api/groups', alice.token, 'POST', {
     name: 'Security test group', members: [bob.username]
