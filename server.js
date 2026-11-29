@@ -97,6 +97,7 @@ async function init() {
       device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
       recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       ciphertext TEXT NOT NULL,
+      delivered_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       PRIMARY KEY(message_id,device_id)
     );
@@ -436,7 +437,7 @@ app.get('/api/messages/pending', auth, asyncRoute(async (req, res) => {
     `SELECT m.id,u.username AS sender,COALESCE(env.ciphertext,m.ciphertext) AS ciphertext,m.created_at AS "createdAt",(env.ciphertext IS NOT NULL) AS "deviceEnvelope"
      FROM messages m JOIN users u ON u.id=m.sender_id
      LEFT JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2
-     WHERE m.recipient_id=$1 AND m.delivered_at IS NULL AND (env.ciphertext IS NOT NULL OR m.ciphertext<>'NOVA_DEVICE_ENVELOPES_V1')
+     WHERE m.recipient_id=$1 AND ((env.ciphertext IS NOT NULL AND env.delivered_at IS NULL) OR (env.ciphertext IS NULL AND m.delivered_at IS NULL AND m.ciphertext<>'NOVA_DEVICE_ENVELOPES_V1'))
      ORDER BY m.created_at ASC LIMIT 200`, [req.user.id, req.deviceId]
   );
   res.json({ messages: q.rows });
@@ -527,13 +528,23 @@ app.post('/api/messages', auth, asyncRoute(async (req, res) => {
   res.status(201).json({ id, createdAt: saved.rows[0].created_at });
 }));
 app.post('/api/messages/:id/ack', auth, asyncRoute(async (req, res) => {
-  const result = await db.query(
-    'UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 RETURNING id,sender_id,delivered_at',
-    [req.params.id, req.user.id]
-  );
-  if (result.rowCount) {
-    sendToUser(result.rows[0].sender_id,{ type: 'delivery_receipt', by: req.user.username, message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } });
+  let result;
+  if (req.deviceId) {
+    const envelope = await db.query(
+      'UPDATE message_device_envelopes SET delivered_at=COALESCE(delivered_at,now()) WHERE message_id=$1 AND device_id=$2 AND recipient_user_id=$3 RETURNING message_id',
+      [req.params.id,req.deviceId,req.user.id]
+    );
+    if (envelope.rowCount) {
+      const remaining = await db.query('SELECT count(*)::int AS count FROM message_device_envelopes WHERE message_id=$1 AND recipient_user_id=$2 AND delivered_at IS NULL',[req.params.id,req.user.id]);
+      if (remaining.rows[0].count===0) result=await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 RETURNING id,sender_id,delivered_at',[req.params.id,req.user.id]);
+      else result={rowCount:0,rows:[]};
+    } else {
+      result=await db.query("UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 AND ciphertext<>'NOVA_DEVICE_ENVELOPES_V1' RETURNING id,sender_id,delivered_at",[req.params.id,req.user.id]);
+    }
+  } else {
+    result=await db.query("UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 AND ciphertext<>'NOVA_DEVICE_ENVELOPES_V1' RETURNING id,sender_id,delivered_at",[req.params.id,req.user.id]);
   }
+  if (result?.rowCount) sendToUser(result.rows[0].sender_id,{type:'delivery_receipt',by:req.user.username,message:{id:result.rows[0].id,deliveredAt:result.rows[0].delivered_at}});
   res.json({ ok: true });
 }));
 
@@ -795,10 +806,17 @@ wss.on('connection', ws => {
     try {
       const message = JSON.parse(raw.toString());
       if (message.type === 'ack' && typeof message.id === 'string') {
-        const result = await db.query(
-          'UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 RETURNING id,sender_id,delivered_at',
-          [message.id, ws.userId]
+        const envelope = await db.query(
+          'UPDATE message_device_envelopes SET delivered_at=COALESCE(delivered_at,now()) WHERE message_id=$1 AND device_id=$2 AND recipient_user_id=$3 RETURNING message_id',
+          [message.id,ws.deviceId,ws.userId]
         );
+        let result={rowCount:0,rows:[]};
+        if (envelope.rowCount) {
+          const remaining=await db.query('SELECT count(*)::int AS count FROM message_device_envelopes WHERE message_id=$1 AND recipient_user_id=$2 AND delivered_at IS NULL',[message.id,ws.userId]);
+          if(remaining.rows[0].count===0)result=await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 RETURNING id,sender_id,delivered_at',[message.id,ws.userId]);
+        } else {
+          result=await db.query("UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 AND ciphertext<>'NOVA_DEVICE_ENVELOPES_V1' RETURNING id,sender_id,delivered_at",[message.id,ws.userId]);
+        }
         if (result.rowCount) {
           const recipient = await db.query('SELECT username FROM users WHERE id=$1', [ws.userId]);
           sendToUser(result.rows[0].sender_id,{ type: 'delivery_receipt', by: recipient.rows[0]?.username || '', message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } });
