@@ -1299,6 +1299,32 @@ export default function Home() {
       {activeGroup ? (
         <>
           <Text style={s.heading}>{activeGroup.name} · {activeGroup.members.length} üye</Text>
+          {activeGroup.role === 'admin' ? (
+            <View style={s.groupMemberAdmin}>
+              <TextInput
+                style={[s.input, { flex: 1, marginBottom: 0 }]}
+                placeholder="Yeni üye kullanıcı adı"
+                autoCapitalize="none"
+                value={groupMemberAddDraft}
+                onChangeText={setGroupMemberAddDraft}
+              />
+              <Pressable style={s.smallButton} onPress={() => { void addGroupMember(); }}>
+                <Text style={s.buttonText}>Ekle</Text>
+              </Pressable>
+            </View>
+          ) : null}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.groupMemberList}>
+            {activeGroup.members.map(member => (
+              <View key={member.username} style={s.groupMemberChip}>
+                <Text style={s.groupMemberName}>@{member.username}{member.role === 'admin' ? ' · yönetici' : ''}</Text>
+                {activeGroup.role === 'admin' && member.username !== me?.username ? (
+                  <Pressable onPress={() => removeGroupMember(member.username)}>
+                    <Text style={s.groupRemoveText}>Çıkar</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+          </ScrollView>
           <ScrollView style={s.chat} contentContainerStyle={{ paddingBottom: 12 }}>
             {messages.map(item => {
               const media = parseMediaPayload(item.text);
@@ -1479,6 +1505,12 @@ const s = StyleSheet.create({
   groupChipMeta: { color: '#687086', fontSize: 11, marginTop: 2 },
   groupCreateButton: { backgroundColor: '#5268ee', padding: 11, borderRadius: 10, alignItems: 'center' },
   groupSender: { color: '#5268ee', fontSize: 11, fontWeight: '800', marginBottom: 4 },
+  groupMemberAdmin: { flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 8 },
+  groupMemberList: { gap: 8, paddingVertical: 8 },
+  groupMemberChip: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#f1f3f8', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
+  groupMemberName: { color: '#4b5367', fontSize: 11, fontWeight: '700' },
+  groupRemoveText: { color: '#bd3544', fontSize: 11, fontWeight: '800' },
+
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   smallButton: {
     backgroundColor: '#5268ee',
