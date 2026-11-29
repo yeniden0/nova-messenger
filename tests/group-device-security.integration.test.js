@@ -233,6 +233,8 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
     attachmentIds: [groupMediaId]
   });
   assert.equal(groupMediaMessage.status, 201, 'group message and attachment link commit together');
+  const linkedGroupMediaDelete = await api(`/api/media/encrypted/${groupMediaId}`, alice.token, 'DELETE');
+  assert.equal(linkedGroupMediaDelete.status, 404, 'orphan cleanup cannot delete media already linked to a group message');
 
   const bobMediaHistory = await api(`/api/groups/${groupId}/device-messages`, bob.token);
   const bobMediaMessage = bobMediaHistory.body.messages.find(message => message.id === groupMediaMessage.body.id);
