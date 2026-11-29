@@ -71,11 +71,22 @@ async function init() {
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name TEXT NOT NULL DEFAULT 'NOVA cihazı',
       public_key TEXT NOT NULL,
+      device_public_key TEXT,
+      pairing_token_hash TEXT,
+      pairing_expires_at TIMESTAMPTZ,
+      pairing_envelope TEXT,
+      paired_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       revoked_at TIMESTAMPTZ,
       UNIQUE(user_id,id)
     );
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_public_key TEXT;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS pairing_token_hash TEXT;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS pairing_expires_at TIMESTAMPTZ;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS pairing_envelope TEXT;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS paired_at TIMESTAMPTZ;
+    CREATE UNIQUE INDEX IF NOT EXISTS devices_pairing_token_idx ON devices(pairing_token_hash) WHERE pairing_token_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS devices_user_active_idx ON devices(user_id,last_seen_at DESC) WHERE revoked_at IS NULL;
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -247,6 +258,42 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault, passwordVault: data.passwordVault });
 }));
 
+// Device pairing: the server relays only a sealed-box envelope; it never receives a plaintext account key.
+app.post('/api/devices/pairing',auth,asyncRoute(async(req,res)=>{
+ const data=z.object({deviceId:z.string().uuid(),deviceName:z.string().trim().min(1).max(80),devicePublicKey:publicKeySchema}).parse(req.body);
+ if(data.deviceId===req.deviceId)return res.status(400).json({error:'Bu cihaz zaten bağlı.'});
+ const token=newToken();
+ const q=await db.query(`INSERT INTO devices(id,user_id,name,public_key,device_public_key,pairing_token_hash,pairing_expires_at)
+ VALUES($1,$2,$3,$4,$5,$6,now()+interval '10 minutes')
+ ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,device_public_key=EXCLUDED.device_public_key,pairing_token_hash=EXCLUDED.pairing_token_hash,pairing_expires_at=EXCLUDED.pairing_expires_at,pairing_envelope=NULL,paired_at=NULL,revoked_at=NULL,last_seen_at=now()
+ WHERE devices.user_id=EXCLUDED.user_id AND devices.id<>$7
+ RETURNING id`,[data.deviceId,req.user.id,data.deviceName,req.user.publicKey,data.devicePublicKey,hash(token),req.deviceId]);
+ if(!q.rowCount)return res.status(409).json({error:'Cihaz kimliği kullanılamıyor.'});
+ res.status(201).json({deviceId:data.deviceId,pairingToken:token,expiresIn:600});
+}));
+app.post('/api/devices/pairing/:id/approve',auth,asyncRoute(async(req,res)=>{
+ const data=z.object({envelope:z.string().min(20).max(20000)}).parse(req.body);
+ const result=await db.query(`UPDATE devices SET pairing_envelope=$1,paired_at=now(),last_seen_at=now()
+ WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL AND pairing_token_hash IS NOT NULL AND pairing_expires_at>now() AND pairing_envelope IS NULL
+ RETURNING id`,[data.envelope,req.params.id,req.user.id]);
+ if(!result.rowCount)return res.status(404).json({error:'Eşleştirme isteği bulunamadı veya süresi doldu.'});
+ res.json({ok:true});
+}));
+app.post('/api/devices/pairing/:id/complete',asyncRoute(async(req,res)=>{
+ const data=z.object({pairingToken:z.string().min(30).max(100)}).parse(req.body);
+ const client=await db.connect();
+ try{
+  await client.query('BEGIN');
+  const q=await client.query(`SELECT id,user_id,public_key,pairing_envelope FROM devices
+   WHERE id=$1 AND pairing_token_hash=$2 AND pairing_expires_at>now() AND paired_at IS NOT NULL AND pairing_envelope IS NOT NULL AND revoked_at IS NULL FOR UPDATE`,[req.params.id,hash(data.pairingToken)]);
+  if(!q.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Eşleştirme onayı bulunamadı veya süresi doldu.'});}
+  const d=q.rows[0],sessionToken=newToken();
+  await client.query('UPDATE devices SET pairing_token_hash=NULL,pairing_expires_at=NULL,pairing_envelope=NULL WHERE id=$1',[d.id]);
+  await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)',[hash(sessionToken),d.user_id,d.id]);
+  await client.query('COMMIT');
+  res.json({token:sessionToken,user:{id:d.user_id,publicKey:d.public_key},envelope:d.pairing_envelope,deviceId:d.id});
+ }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
 app.get('/api/devices',auth,asyncRoute(async(req,res)=>{
  const q=await db.query(`SELECT id,name,created_at AS "createdAt",last_seen_at AS "lastSeenAt",id=$2 AS current
  FROM devices WHERE user_id=$1 AND revoked_at IS NULL ORDER BY last_seen_at DESC`,[req.user.id,req.deviceId]);
