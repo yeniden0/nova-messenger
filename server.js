@@ -458,7 +458,7 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
   try {
     await client.query('BEGIN');
     const senderDevices = await client.query(`
-      SELECT id FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NULL AND message_public_key IS NOT NULL
+      SELECT id,message_public_key FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NULL
       ORDER BY id FOR SHARE
     `, [req.user.id]);
     const recipientDevices = await client.query(`
@@ -467,6 +467,10 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
     `, [recipient.rows[0].id]);
     const uniqueIds = list => new Set(list.map(x => x.deviceId));
     const senderIds = uniqueIds(data.senderEnvelopes), recipientIds = uniqueIds(data.recipientEnvelopes);
+    if (senderDevices.rows.some(x=>!x.message_public_key) || recipientDevices.rows.some(x=>!x.message_public_key)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Gönderenin veya alıcının etkin cihazlarından birinde henüz mesaj anahtarı yok. Önce tüm cihazları eşleştirip anahtar kaydını tamamlayın.' });
+    }
     const expectedSender = senderDevices.rows.map(x => x.id).sort();
     const expectedRecipient = recipientDevices.rows.map(x => x.id).sort();
     const suppliedSender = [...senderIds].sort(), suppliedRecipient = [...recipientIds].sort();
@@ -497,7 +501,7 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
       const targetUserId = envelope.userId;
       const target = sockets.get(targetUserId)?.get(envelope.deviceId);
       if (target?.readyState === WebSocket.OPEN) {
-        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,ciphertext:envelope.ciphertext,deviceEnvelope:true,createdAt:saved.rows[0].created_at})); } catch {}
+        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,ciphertext:envelope.ciphertext,deviceEnvelope:true,mine:targetUserId===req.user.id,createdAt:saved.rows[0].created_at})); } catch {}
       }
     }
     res.status(201).json({ id, createdAt: saved.rows[0].created_at, deviceEnvelope: true });
