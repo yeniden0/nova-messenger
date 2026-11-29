@@ -271,6 +271,12 @@ app.post('/api/devices/pairing',auth,asyncRoute(async(req,res)=>{
  if(!q.rowCount)return res.status(409).json({error:'Cihaz kimliği kullanılamıyor.'});
  res.status(201).json({deviceId:data.deviceId,pairingToken:token,expiresIn:600});
 }));
+app.get('/api/devices/pairing/pending',auth,asyncRoute(async(req,res)=>{
+ const q=await db.query(`SELECT id,name,device_public_key AS "devicePublicKey",created_at AS "createdAt",pairing_expires_at AS "expiresAt"
+ FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NOT NULL AND pairing_expires_at>now() AND paired_at IS NULL
+ ORDER BY created_at DESC`,[req.user.id]);
+ res.json({requests:q.rows});
+}));
 app.post('/api/devices/pairing/:id/approve',auth,asyncRoute(async(req,res)=>{
  const data=z.object({envelope:z.string().min(20).max(20000)}).parse(req.body);
  const result=await db.query(`UPDATE devices SET pairing_envelope=$1,paired_at=now(),last_seen_at=now()
