@@ -151,3 +151,7 @@ Cihaz başına bağımsız mesaj anahtarına geçiş için henüz uygulanmamış
 
 
 **Cihaz bazlı doğrudan mesajlar:** Web istemcisi artık etkin her gönderici ve alıcı cihazı için ayrı sealed-box zarfı oluşturur. Sunucu tam cihaz zarfı kapsamını doğrular, her cihaz için ayrı saklar ve teslim onayını cihaz bazında takip eder. Etkin cihazlardan herhangi birinde mesaj anahtarı yoksa gönderim reddedilir; cihaz sessizce atlanmaz. Expo mobil istemcisi henüz bu protokole geçirilmediğinden mobil cihazlarda uçtan uca test tamamlanmamıştır. Yeni cihazlar, katılmadan önce gönderilmiş cihaz-zarfı mesajlarının geçmişine otomatik erişemez. Ayrıntılar: [cihaz anahtarı geçiş tasarımı](docs/DEVICE_CRYPTO_MIGRATION.md).
+
+## Encrypted media status (feature branch)
+
+The `feature/media-e2ee-foundation` branch adds a browser media path that encrypts file bytes locally with AES-256-GCM, binds ciphertext to an attachment UUID, uploads opaque ciphertext, and sends the media key only inside per-device sealed-box message envelopes. The API gates downloads on a message envelope for the requesting device. This increment is web-only; Expo media and group media remain on the legacy path. The PostgreSQL-backed upload is a prototype transport, not a scalable object-storage design. See [`docs/MEDIA_E2EE.md`](docs/MEDIA_E2EE.md) for the protocol, tests and rollout blockers. Do not describe this as Signal Protocol or production-audited encryption.
