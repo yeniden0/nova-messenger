@@ -370,12 +370,24 @@ app.post('/api/groups/:id/members', auth, asyncRoute(async(req,res)=>{
 app.patch('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>{
   const name=usernameSchema.parse(req.params.username).toLowerCase();
   const data=z.object({role:z.enum(['admin','member'])}).parse(req.body);
-  const admin=await db.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
-  if(!admin.rowCount)return res.status(403).json({error:'Yalnızca grup yöneticisi rol değiştirebilir.'});
-  const target=await db.query('SELECT u.id FROM users u JOIN group_members gm ON gm.user_id=u.id WHERE gm.group_id=$1 AND u.username=$2',[req.params.id,name]);
-  if(!target.rowCount)return res.status(404).json({error:'Grup üyesi bulunamadı.'});
-  await db.query('UPDATE group_members SET role=$3 WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id,data.role]);
-  res.json({ok:true,username:name,role:data.role});
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    // Serialize role changes against other membership changes for this group.
+    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+    if(!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Yalnızca grup yöneticisi rol değiştirebilir.'});}
+    const target=await client.query('SELECT u.id,gm.role FROM users u JOIN group_members gm ON gm.user_id=u.id WHERE gm.group_id=$1 AND u.username=$2',[req.params.id,name]);
+    if(!target.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup üyesi bulunamadı.'});}
+    if(target.rows[0].role==='admin'&&data.role==='member'){
+      const admins=await client.query("SELECT count(*)::int AS n FROM group_members WHERE group_id=$1 AND role='admin'",[req.params.id]);
+      if(admins.rows[0].n<=1){await client.query('ROLLBACK');return res.status(400).json({error:'Son yönetici yöneticilikten düşürülemez.'});}
+    }
+    await client.query('UPDATE group_members SET role=$3 WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id,data.role]);
+    await client.query('COMMIT');
+    res.json({ok:true,username:name,role:data.role});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>{
   const name=usernameSchema.parse(req.params.username).toLowerCase();
@@ -396,10 +408,13 @@ app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=
 app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
   const data=z.object({envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(13000000)})).min(1).max(100)}).parse(req.body);
   const members=await db.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
-  if(!members.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
+  if(!members.rowCount)return res.status(404).json({error:'Grup bulunamadı.'});
+  // The sender must be a current member; knowing a group UUID is not authorization.
+  if(!members.rows.some(m=>m.id===req.user.id))return res.status(403).json({error:'Bu gruba mesaj gönderme yetkiniz yok.'});
   const expected=new Map(members.rows.map(m=>[m.username,m.id]));
-  const supplied=new Map(data.envelopes.map(e=>[e.username.toLowerCase(),e.ciphertext]));
-  if(supplied.size!==expected.size||[...expected.keys()].some(n=>!supplied.has(n)))return res.status(400).json({error:'Her grup üyesi için ayrı şifreli mesaj zarfı gereklidir.'});
+  const normalized=data.envelopes.map(e=>({username:e.username.toLowerCase(),ciphertext:e.ciphertext}));
+  const supplied=new Map(normalized.map(e=>[e.username,e.ciphertext]));
+  if(normalized.length!==expected.size||supplied.size!==expected.size||[...expected.keys()].some(n=>!supplied.has(n)))return res.status(400).json({error:'Her grup üyesi için tam olarak bir ayrı şifreli mesaj zarfı gereklidir.'});
   const id=randomUUID(),client=await db.connect();let createdAt;
   try{
     await client.query('BEGIN');
