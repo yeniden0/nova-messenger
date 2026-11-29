@@ -1088,11 +1088,15 @@ export default function Home() {
     meRef.current = null;
     privateRef.current = '';
     peerRef.current = null;
+    activeGroupRef.current = null;
+    groupKeyCacheRef.current.clear();
 
     setToken('');
     setMe(null);
     setPrivateKey('');
     setPeer(null);
+    setActiveGroup(null);
+    setGroups([]);
     setMessages([]);
     setPassword('');
   };
