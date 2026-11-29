@@ -86,6 +86,35 @@ async function init() {
     CREATE INDEX IF NOT EXISTS messages_unread_idx ON messages(recipient_id, read_at) WHERE read_at IS NULL;
     CREATE INDEX IF NOT EXISTS messages_recipient_idx ON messages(recipient_id, created_at);
     CREATE INDEX IF NOT EXISTS messages_sender_idx ON messages(sender_id, created_at);
+    CREATE TABLE IF NOT EXISTS chat_groups (
+      id UUID PRIMARY KEY,
+      name TEXT NOT NULL CHECK (char_length(name) BETWEEN 2 AND 60),
+      created_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS group_members (
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin','member')),
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(group_id,user_id)
+    );
+    CREATE TABLE IF NOT EXISTS group_messages (
+      id UUID PRIMARY KEY,
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS group_message_envelopes (
+      message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
+      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      delivered_at TIMESTAMPTZ,
+      read_at TIMESTAMPTZ,
+      PRIMARY KEY(message_id,recipient_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_members_user_idx ON group_members(user_id,group_id);
+    CREATE INDEX IF NOT EXISTS group_messages_group_idx ON group_messages(group_id,created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
   `);
 }
@@ -297,6 +326,89 @@ app.post('/api/conversations/:username/read', auth, asyncRoute(async (req, res) 
     try { senderSocket.send(JSON.stringify({ type: 'read_receipt', by: req.user.username, messages: updated.rows })); } catch {}
   }
   res.json({ ok: true, count: updated.rowCount, messages: updated.rows });
+}));
+
+
+app.post('/api/groups', auth, asyncRoute(async (req, res) => {
+  const data = z.object({ name: z.string().trim().min(2).max(60), members: z.array(usernameSchema).max(99).default([]) }).parse(req.body);
+  const names = [...new Set(data.members.map(x => x.toLowerCase()))].filter(x => x !== req.user.username);
+  const users = names.length ? await db.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=ANY($1::text[])', [names]) : { rows: [] };
+  if (users.rows.length !== names.length) return res.status(400).json({ error: 'Üye listesinde bulunamayan kullanıcı var.' });
+  const id = randomUUID(), client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('INSERT INTO chat_groups(id,name,created_by) VALUES($1,$2,$3)', [id,data.name,req.user.id]);
+    await client.query("INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'admin')", [id,req.user.id]);
+    for (const user of users.rows) await client.query("INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'member')", [id,user.id]);
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+  res.status(201).json({ id, name:data.name, members:[{username:req.user.username,role:'admin'},...users.rows.map(u=>({username:u.username,publicKey:u.publicKey,role:'member'}))] });
+}));
+app.get('/api/groups', auth, asyncRoute(async (req,res) => {
+  const q=await db.query(`SELECT g.id,g.name,g.created_at AS "createdAt",gm.role,
+    (SELECT count(*)::int FROM group_members x WHERE x.group_id=g.id) AS "memberCount",
+    (SELECT max(m.created_at) FROM group_messages m WHERE m.group_id=g.id) AS "lastMessageAt"
+    FROM group_members gm JOIN chat_groups g ON g.id=gm.group_id
+    WHERE gm.user_id=$1 ORDER BY COALESCE((SELECT max(m.created_at) FROM group_messages m WHERE m.group_id=g.id),g.created_at) DESC`,[req.user.id]);
+  res.json({groups:q.rows});
+}));
+app.get('/api/groups/:id', auth, asyncRoute(async (req,res) => {
+  const group=await db.query('SELECT g.id,g.name,g.created_at AS "createdAt",gm.role FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id WHERE g.id=$1 AND gm.user_id=$2',[req.params.id,req.user.id]);
+  if(!group.rowCount)return res.status(404).json({error:'Grup bulunamadı.'});
+  const members=await db.query('SELECT u.username,u.public_key AS "publicKey",gm.role FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1 ORDER BY gm.joined_at',[req.params.id]);
+  res.json({group:group.rows[0],members:members.rows});
+}));
+app.post('/api/groups/:id/members', auth, asyncRoute(async(req,res)=>{
+  const data=z.object({username:usernameSchema}).parse(req.body);
+  const admin=await db.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+  if(!admin.rowCount)return res.status(403).json({error:'Üye eklemek için grup yöneticisi olmalısınız.'});
+  const user=await db.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=$1',[data.username.toLowerCase()]);
+  if(!user.rowCount)return res.status(404).json({error:'Kullanıcı bulunamadı.'});
+  await db.query("INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT DO NOTHING",[req.params.id,user.rows[0].id]);
+  res.status(201).json({member:user.rows[0]});
+}));
+app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>{
+  const name=usernameSchema.parse(req.params.username).toLowerCase();
+  const target=await db.query('SELECT id FROM users WHERE username=$1',[name]);
+  if(!target.rowCount)return res.status(404).json({error:'Kullanıcı bulunamadı.'});
+  const isSelf=target.rows[0].id===req.user.id;
+  const admin=await db.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+  if(!isSelf&&!admin.rowCount)return res.status(403).json({error:'Üye çıkarmak için grup yöneticisi olmalısınız.'});
+  const member=await db.query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
+  if(!member.rowCount)return res.status(404).json({error:'Bu kullanıcı grup üyesi değil.'});
+  if(member.rows[0].role==='admin'){
+    const admins=await db.query("SELECT count(*)::int AS n FROM group_members WHERE group_id=$1 AND role='admin'",[req.params.id]);
+    if(admins.rows[0].n<=1)return res.status(400).json({error:'Son yönetici gruptan ayrılamaz.'});
+  }
+  await db.query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
+  res.json({ok:true});
+}));
+app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
+  const data=z.object({envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(13000000)})).min(1).max(100)}).parse(req.body);
+  const members=await db.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
+  if(!members.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
+  const expected=new Map(members.rows.map(m=>[m.username,m.id]));
+  const supplied=new Map(data.envelopes.map(e=>[e.username.toLowerCase(),e.ciphertext]));
+  if(supplied.size!==expected.size||[...expected.keys()].some(n=>!supplied.has(n)))return res.status(400).json({error:'Her grup üyesi için ayrı şifreli mesaj zarfı gereklidir.'});
+  const id=randomUUID(),client=await db.connect();let createdAt;
+  try{
+    await client.query('BEGIN');
+    const inserted=await client.query('INSERT INTO group_messages(id,group_id,sender_id) VALUES($1,$2,$3) RETURNING created_at',[id,req.params.id,req.user.id]);
+    createdAt=inserted.rows[0].created_at;
+    for(const [username,userId] of expected)await client.query('INSERT INTO group_message_envelopes(message_id,recipient_id,ciphertext) VALUES($1,$2,$3)',[id,userId,supplied.get(username)]);
+    await client.query('COMMIT');
+  }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
+  for(const [username,userId] of expected){const socket=sockets.get(userId);if(socket?.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify({type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt}))}catch{}}}
+  res.status(201).json({id,createdAt});
+}));
+app.get('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
+  const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
+    FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
+    JOIN group_message_envelopes e ON e.message_id=gm.id AND e.recipient_id=$2
+    JOIN users u ON u.id=gm.sender_id
+    WHERE mine.group_id=$1 AND mine.user_id=$2 ORDER BY gm.created_at ASC LIMIT 200`,[req.params.id,req.user.id]);
+  if(!q.rowCount){const m=await db.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,req.user.id]);if(!m.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'})}
+  res.json({messages:q.rows});
 }));
 
 // Public profile link: browser fallback that opens the installed mobile app.
