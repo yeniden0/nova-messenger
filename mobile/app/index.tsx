@@ -459,6 +459,23 @@ export default function Home() {
       const current = meRef.current;
       if (!current || typeof packet.id !== 'string') return;
 
+      if (packet.type === 'group_device_message' && packet.groupId) {
+        const groupText = await decryptGroupEnvelope(packet.groupId, packet);
+        const groupKey = `group_${packet.groupId}`;
+        await saveMessage(groupKey, {
+          id: packet.id,
+          text: groupText,
+          mine: packet.from === current.username,
+          createdAt: packet.createdAt,
+          sender: packet.from,
+          keyEpoch: packet.keyEpoch
+        });
+        if (activeGroupRef.current?.id === packet.groupId && packet.from !== current.username) {
+          await api(`/api/groups/${encodeURIComponent(packet.groupId)}/read`, {}, 'POST');
+        }
+        return;
+      }
+
       const text = await decryptMessagePacket(packet);
       const conversation = packet.mine ? packet.to : packet.from;
       if (!conversation) throw new Error('Mesajın sohbet bilgisi eksik.');
@@ -516,7 +533,7 @@ export default function Home() {
     socket.onmessage = event => {
       try {
         const packet = JSON.parse(String(event.data));
-        if (packet.type === 'message') void receivePacket(packet);
+        if (packet.type === 'message' || packet.type === 'group_device_message') void receivePacket(packet);
       } catch (error) {
         console.warn('NOVA socket packet:', error);
       }
@@ -797,6 +814,11 @@ export default function Home() {
       Alert.alert('Grup açılamadı', error?.message || 'İşlem başarısız.');
     }
   };
+
+  useEffect(() => {
+    if (me) void loadGroups();
+    else setGroups([]);
+  }, [me, loadGroups]);
 
   useEffect(() => {
     const acceptLink = (rawUrl: string) => {
