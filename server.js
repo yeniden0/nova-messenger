@@ -290,8 +290,8 @@ app.post('/api/devices/pairing/:id/complete',asyncRoute(async(req,res)=>{
  const client=await db.connect();
  try{
   await client.query('BEGIN');
-  const q=await client.query(`SELECT id,user_id,public_key,pairing_envelope FROM devices
-   WHERE id=$1 AND pairing_token_hash=$2 AND pairing_expires_at>now() AND paired_at IS NOT NULL AND pairing_envelope IS NOT NULL AND revoked_at IS NULL FOR UPDATE`,[req.params.id,hash(data.pairingToken)]);
+  const q=await client.query(`SELECT d.id,d.user_id,d.public_key,d.pairing_envelope,u.username FROM devices d JOIN users u ON u.id=d.user_id
+   WHERE d.id=$1 AND pairing_token_hash=$2 AND pairing_expires_at>now() AND paired_at IS NOT NULL AND pairing_envelope IS NOT NULL AND revoked_at IS NULL FOR UPDATE`,[req.params.id,hash(data.pairingToken)]);
   if(!q.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Eşleştirme onayı bulunamadı veya süresi doldu.'});}
   const d=q.rows[0],sessionToken=newToken();
   await client.query('UPDATE devices SET pairing_token_hash=NULL,pairing_expires_at=NULL,pairing_envelope=NULL WHERE id=$1',[d.id]);
