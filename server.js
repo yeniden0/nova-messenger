@@ -29,6 +29,15 @@ const publicKeySchema = z.string().min(40).max(5000);
 const encryptedVaultSchema = z.string().min(40).max(10000);
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+async function groupHasEnrolledDevices(queryable, groupId) {
+  const result = await queryable.query(`SELECT EXISTS(
+    SELECT 1 FROM group_members gm JOIN devices d ON d.user_id=gm.user_id
+    WHERE gm.group_id=$1 AND d.revoked_at IS NULL AND d.pairing_token_hash IS NULL
+      AND d.message_public_key IS NOT NULL
+  ) AS enrolled`, [groupId]);
+  return result.rows[0].enrolled;
+}
+
 async function loadGroupDeviceRoster(queryable, groupId) {
   const result = await queryable.query(`
     SELECT gm.user_id AS "userId",u.username,d.id AS "deviceId",
@@ -878,6 +887,8 @@ app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor. Eski grup mesaj yolu kapatıldı.'});
+
   const data=z.object({envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(13000000)})).min(1).max(100)}).parse(req.body);
   const id=randomUUID(),client=await db.connect();
   let createdAt,members=[];
@@ -907,6 +918,8 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.post('/api/groups/:id/keys', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı anahtar dağıtımı kullanıyor. Eski grup anahtar yolu kapatıldı.'});
+
   const data=z.object({epoch:z.number().int().positive(),envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(20000)})).min(1).max(100)}).parse(req.body);
   const client=await db.connect();
   try{
@@ -932,6 +945,8 @@ app.post('/api/groups/:id/keys', auth, asyncRoute(async(req,res)=>{
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.get('/api/groups/:id/keys/current', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı anahtar dağıtımı kullanıyor.'});
+
   const q=await db.query(`SELECT g.key_epoch AS "keyEpoch",g.key_rotation_required AS "rotationRequired",e.ciphertext
     FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id AND gm.user_id=$2
     LEFT JOIN group_key_envelopes e ON e.group_id=g.id AND e.epoch=g.key_epoch AND e.recipient_id=$2
@@ -940,6 +955,8 @@ app.get('/api/groups/:id/keys/current', auth, asyncRoute(async(req,res)=>{
   res.json(q.rows[0]);
 }));
 app.get('/api/groups/:id/keys/:epoch', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı anahtar dağıtımı kullanıyor.'});
+
   const epoch=Number(req.params.epoch);
   if(!Number.isSafeInteger(epoch)||epoch<1)return res.status(400).json({error:'Anahtar dönemi geçersiz.'});
   const q=await db.query(`SELECT e.ciphertext FROM group_key_envelopes e
@@ -1106,6 +1123,8 @@ app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
 }));
 
 app.get('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
+  if(await groupHasEnrolledDevices(db,req.params.id))return res.status(426).json({error:'Bu grup cihaz bazlı mesajlaşma kullanıyor.'});
+
   const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",gm.key_epoch AS "keyEpoch",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
     FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
     JOIN group_message_envelopes e ON e.message_id=gm.id AND e.recipient_id=$2
