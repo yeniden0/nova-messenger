@@ -22,8 +22,10 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, ['server.js'], {
     env: { ...process.env, DATABASE_URL: databaseUrl, PORT: String(port), ALLOWED_ORIGIN: '' },
-    stdio: 'ignore'
+    stdio: ['ignore', 'ignore', 'pipe']
   });
+  let serverErrorLog = '';
+  child.stderr.on('data', chunk => { serverErrorLog += chunk.toString(); });
   t.after(() => child.kill('SIGTERM'));
 
   let ready = false;
@@ -236,7 +238,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     deviceId: recoveredDeviceId,
     deviceName: 'Recovery test device'
   });
-  assert.equal(recoveredSession.status, 200, 'recovery creates a new device-bound session');
+  assert.equal(recoveredSession.status, 200, `recovery creates a new device-bound session: ${JSON.stringify(recoveredSession.body)} ${serverErrorLog}`);
   const recoveredKey = await api('/api/devices/me/message-key', recoveredSession.body.token, 'PUT', {
     publicKey: randomBytes(32).toString('base64url')
   });
