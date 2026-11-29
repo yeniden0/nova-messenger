@@ -159,12 +159,6 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const revokedKeyEnroll = await api('/api/devices/me/message-key',secondDeviceSession.token,'PUT',{publicKey:secondDeviceMessageKey});
   assert.equal(revokedKeyEnroll.status,401,'revoked device cannot enroll or update a message key');
 
-  const sendBeforeRecipientEnrollment = await api('/api/messages/device-envelopes',alice.token,'POST',{
-    to:bob.username,
-    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:bobSecondDeviceId,ciphertext:randomBytes(64).toString('base64')}],
-    senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:pairedDeviceId,ciphertext:randomBytes(64).toString('base64')}]
-  });
-  assert.equal(sendBeforeRecipientEnrollment.status,409,'sender cannot silently omit an active recipient device without a message key');
   const bobSecondDeviceId=randomUUID();
   const bobSecondLogin=await fetch(`${base}/api/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:bob.username,password:bob.password,deviceId:bobSecondDeviceId,deviceName:'Bob second CI device'})});
   assert.equal(bobSecondLogin.status,200,'recipient can log in on a second device');
@@ -172,12 +166,18 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const bobSecondMessageKey=randomBytes(32).toString('base64url');
   const bobSecondEnroll=await api('/api/devices/me/message-key',bobSecondSession.token,'PUT',{publicKey:bobSecondMessageKey});
   assert.equal(bobSecondEnroll.status,200,'recipient second device enrolls an independent message key');
+  const sendBeforePrimaryEnrollment = await api('/api/messages/device-envelopes',alice.token,'POST',{
+    to:bob.username,
+    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:bobSecondDeviceId,ciphertext:randomBytes(64).toString('base64')}],
+    senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:pairedDeviceId,ciphertext:randomBytes(64).toString('base64')}]
+  });
+  assert.equal(sendBeforePrimaryEnrollment.status,409,'an active recipient device without a key blocks sending');
   const bobMessageKey = randomBytes(32).toString('base64url');
   const bobKeyEnroll = await api('/api/devices/me/message-key',bob.token,'PUT',{publicKey:bobMessageKey});
   assert.equal(bobKeyEnroll.status,200,'recipient device enrolls its own message key');
   const incompleteEnvelopeSet = await api('/api/messages/device-envelopes',alice.token,'POST',{
     to:bob.username,
-    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')}],
+    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:bobSecondDeviceId,ciphertext:randomBytes(64).toString('base64')}],
     senderEnvelopes:[]
   });
   assert.equal(incompleteEnvelopeSet.status,400,'empty sender envelope set is rejected by schema');
