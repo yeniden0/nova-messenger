@@ -107,7 +107,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.deepEqual(Buffer.from(recovered), clearFixture, 'authorized client can authenticate and decrypt the downloaded bytes');
   assert.throws(() => sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
     null, sodium.from_base64(recipientDownload.body.ciphertext, sodium.base64_variants.ORIGINAL), sodium.from_string(randomUUID()), null, mediaNonce, mediaKey
-  ), 'attachment UUID is authenticated as AAD');
+  ));
 
   const secondDeviceId = randomUUID();
   const secondDeviceLogin = await fetch(`${base}/api/login`, {
