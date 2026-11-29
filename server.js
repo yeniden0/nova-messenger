@@ -268,7 +268,16 @@ app.post('/api/messages', auth, asyncRoute(async (req, res) => {
   res.status(201).json({ id, createdAt: saved.rows[0].created_at });
 }));
 app.post('/api/messages/:id/ack', auth, asyncRoute(async (req, res) => {
-  await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
+  const result = await db.query(
+    'UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 RETURNING id,sender_id,delivered_at',
+    [req.params.id, req.user.id]
+  );
+  if (result.rowCount) {
+    const senderSocket = sockets.get(result.rows[0].sender_id);
+    if (senderSocket?.readyState === WebSocket.OPEN) {
+      try { senderSocket.send(JSON.stringify({ type: 'delivery_receipt', by: req.user.username, message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } })); } catch {}
+    }
+  }
   res.json({ ok: true });
 }));
 
@@ -331,7 +340,17 @@ wss.on('connection', ws => {
     try {
       const message = JSON.parse(raw.toString());
       if (message.type === 'ack' && typeof message.id === 'string') {
-        await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2', [message.id, ws.userId]);
+        const result = await db.query(
+          'UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2 RETURNING id,sender_id,delivered_at',
+          [message.id, ws.userId]
+        );
+        if (result.rowCount) {
+          const senderSocket = sockets.get(result.rows[0].sender_id);
+          if (senderSocket?.readyState === WebSocket.OPEN) {
+            const recipient = await db.query('SELECT username FROM users WHERE id=$1', [ws.userId]);
+            try { senderSocket.send(JSON.stringify({ type: 'delivery_receipt', by: recipient.rows[0]?.username || '', message: { id: result.rows[0].id, deliveredAt: result.rows[0].delivered_at } })); } catch {}
+          }
+        }
       }
       if (message.type === 'call_signal' && typeof message.to === 'string' && message.signal && typeof message.signal === 'object') {
         const rawSignal = JSON.stringify(message.signal);
