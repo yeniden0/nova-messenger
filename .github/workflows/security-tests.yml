@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/media-e2ee-foundation
+      - feature/group-device-e2ee
       - feature/whatsapp-parity
 
 jobs:
