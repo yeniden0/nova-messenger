@@ -69,7 +69,30 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const bob = await register('bob');
   const outsider = await register('out');
 
-  const secondDeviceId = randomUUID();
+  const pairedDeviceId=randomUUID();
+  const pairingStart=await api('/api/devices/pairing',alice.token,'POST',{
+    deviceId:pairedDeviceId,deviceName:'QR paired device',devicePublicKey:randomBytes(48).toString('base64')
+  });
+  assert.equal(pairingStart.status,201,'authenticated device can create a pairing request');
+  const pairingApproval=await api(`/api/devices/pairing/${pairedDeviceId}/approve`,alice.token,'POST',{
+    envelope:randomBytes(64).toString('base64')
+  });
+  assert.equal(pairingApproval.status,200,'existing device can approve opaque key envelope');
+  const pairingComplete=await fetch(`${base}/api/devices/pairing/${pairedDeviceId}/complete`,{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({pairingToken:pairingStart.body.pairingToken})
+  });
+  assert.equal(pairingComplete.status,200,'new device can complete one-time pairing');
+  const pairedSession=await pairingComplete.json();
+  const pairedMe=await api('/api/me',pairedSession.token);
+  assert.equal(pairedMe.status,200,'paired device receives an authenticated session');
+  const pairingReplay=await fetch(`${base}/api/devices/pairing/${pairedDeviceId}/complete`,{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({pairingToken:pairingStart.body.pairingToken})
+  });
+  assert.equal(pairingReplay.status,404,'pairing token is single-use');
+
+    const secondDeviceId = randomUUID();
   const secondLogin = await fetch(`${base}/api/login`, {
     method: 'POST',
     headers: {'content-type':'application/json'},
