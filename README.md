@@ -60,3 +60,21 @@ Expo Go ile geliştirme testi yapılabilir. iOS ve Android mağaza sürümleri i
 ## Test durumu
 
 Kaynak paketin ZIP bütünlüğü ve sunucu JavaScript sözdizimi kontrol edilmiştir. Bu çalışma ortamında npm paket indirmeleri zaman aşımına uğradığından Expo bağımlılıkları kurulup iOS/Android derlemesi alınamamış; PostgreSQL'e bağlanılarak gerçek iki hesaplı mesajlaşma testi yapılamamıştır. Bu testler tamamlanmadan uygulamanın üretimde çalıştığı veya mağazaya hazır olduğu iddia edilmez.
+
+
+## Grup sohbeti API'si (geliştirme dalı)
+
+Grup mesajlarının düz metni sunucuya gönderilmez. İstemci, mesajı her aktif üyenin kayıtlı açık anahtarıyla ayrı ayrı libsodium sealed-box kullanarak şifreler; sunucu yalnızca alıcı başına şifreli zarfı saklar.
+
+- `POST /api/groups` — `{ "name": "Ekip", "members": ["kullanici1"] }` ile grup oluşturur; oluşturan kişi yönetici olur.
+- `GET /api/groups` — kullanıcının üye olduğu grupları listeler.
+- `GET /api/groups/:id` — grup ve üyelerin kullanıcı adı/açık anahtar/rol bilgisini döndürür.
+- `POST /api/groups/:id/members` — yönetici yeni üye ekler.
+- `PATCH /api/groups/:id/members/:username` — yönetici `{ "role": "admin" }` veya `{ "role": "member" }` ile rol değiştirir.
+- `DELETE /api/groups/:id/members/:username` — yönetici üyeyi çıkarır; üye kendisi de gruptan ayrılabilir.
+- `POST /api/groups/:id/messages` — her mevcut üye için bir şifreli zarf ister: `{ "envelopes": [{ "username": "uye", "ciphertext": "..." }] }`.
+- `GET /api/groups/:id/messages` — yalnızca istekte bulunan üyenin şifreli zarfını döndürür.
+
+Yeni eklenen üyeler, katılmadan önceki mesajların zarfına erişemez. Üyelikten çıkarılan kullanıcı, sunucu API'si üzerinden yeni grup mesajlarını alamaz; daha önce cihazına indirdiği içeriğin kopyalarını geri almak teknik olarak mümkün değildir. Üye ekleme/çıkarma sonrasında grup anahtarlarını döndürme ve gerçek istemci arayüzü henüz tamamlanmamıştır.
+
+Bu uç noktalar `feature/whatsapp-parity` dalındadır; canlı veritabanına uygulanmış veya üretime dağıtılmış değildir.
