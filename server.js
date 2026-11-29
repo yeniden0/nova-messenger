@@ -782,9 +782,8 @@ app.post('/api/groups/:id/members', auth, asyncRoute(async(req,res)=>{
   const client=await db.connect();
   try{
     await client.query('BEGIN');
-    const group=await client.query('SELECT id,device_encryption_enabled AS "deviceEncryptionEnabled" FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
-    if(group.rows[0].deviceEncryptionEnabled){await client.query('ROLLBACK');return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor. Eski grup mesaj yolu kapatıldı.'});}
     const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
     if(!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Üye eklemek için grup yöneticisi olmalısınız.'});}
     const user=await client.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=$1',[data.username.toLowerCase()]);
