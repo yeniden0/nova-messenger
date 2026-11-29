@@ -446,6 +446,36 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
     res.status(201).json({id,createdAt});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
+app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const membership=await client.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
+    if(!membership.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});}
+    const updated=await client.query(`UPDATE group_message_envelopes e
+      SET read_at=NOW()
+      FROM group_messages m
+      WHERE e.message_id=m.id AND m.group_id=$1 AND e.recipient_id=$2
+        AND m.sender_id<>$2 AND e.read_at IS NULL
+      RETURNING m.id AS "messageId",m.sender_id AS "senderId",e.read_at AS "readAt"`,[req.params.id,req.user.id]);
+    await client.query('COMMIT');
+    const grouped=new Map();
+    for(const row of updated.rows){
+      if(!grouped.has(row.senderId))grouped.set(row.senderId,[]);
+      grouped.get(row.senderId).push({id:row.messageId,readAt:row.readAt});
+    }
+    for(const [senderId,messages] of grouped){
+      const socket=sockets.get(senderId);
+      if(socket?.readyState===WebSocket.OPEN){
+        try{socket.send(JSON.stringify({type:'group_read_receipt',groupId:req.params.id,by:req.user.username,messages}))}catch{}
+      }
+    }
+    res.json({ok:true,readCount:updated.rowCount,messages:updated.rows.map(r=>({id:r.messageId,readAt:r.readAt}))});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
+
 app.get('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
   const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
     FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
