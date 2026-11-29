@@ -186,6 +186,26 @@ async function init() {
       read_at TIMESTAMPTZ,
       PRIMARY KEY(message_id,recipient_id)
     );
+    CREATE TABLE IF NOT EXISTS group_device_key_envelopes (
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      epoch INTEGER NOT NULL CHECK (epoch > 0),
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(group_id,epoch,device_id)
+    );
+    CREATE TABLE IF NOT EXISTS group_device_message_envelopes (
+      message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      delivered_at TIMESTAMPTZ,
+      read_at TIMESTAMPTZ,
+      PRIMARY KEY(message_id,device_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_device_key_recipient_idx ON group_device_key_envelopes(group_id,recipient_user_id,epoch);
+    CREATE INDEX IF NOT EXISTS group_device_message_recipient_idx ON group_device_message_envelopes(recipient_user_id,device_id,message_id);
     CREATE INDEX IF NOT EXISTS group_members_user_idx ON group_members(user_id,group_id);
     CREATE INDEX IF NOT EXISTS group_messages_group_idx ON group_messages(group_id,created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
