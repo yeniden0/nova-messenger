@@ -124,6 +124,9 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const pairedSession=await pairingComplete.json();
   const pairedMe=await api('/api/me',pairedSession.token);
   assert.equal(pairedMe.status,200,'paired device receives an authenticated session');
+  const pairedDeviceMessageKey=randomBytes(32).toString('base64url');
+  const pairedDeviceEnroll=await api('/api/devices/me/message-key',pairedSession.token,'PUT',{publicKey:pairedDeviceMessageKey});
+  assert.equal(pairedDeviceEnroll.status,200,'paired device can enroll its own independent message key');
   const pairingReplay=await fetch(`${base}/api/devices/pairing/${pairedDeviceId}/complete`,{
     method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({pairingToken:pairingStart.body.pairingToken})
@@ -168,7 +171,7 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const completeEnvelopeSet = await api('/api/messages/device-envelopes',alice.token,'POST',{
     to:bob.username,
     recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')}],
-    senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')}]
+    senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:pairedDeviceId,ciphertext:randomBytes(64).toString('base64')}]
   });
   assert.equal(completeEnvelopeSet.status,201,'complete per-device envelope set is accepted');
   assert.equal(completeEnvelopeSet.body.deviceEnvelope,true);
