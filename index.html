@@ -142,13 +142,18 @@ const readLocal=name=>{try{const raw=localStorage.getItem(histKey(name));if(!raw
 const renderConversations=async()=>{const root=$('conversationList');if(!root||!me)return;let remote=[];try{remote=(await api('/conversations',undefined,'GET')).conversations||[]}catch(e){console.warn('Conversation list',e)}const names=new Set(remote.map(x=>x.username));Object.keys(localStorage).filter(k=>k.startsWith('nova_history_'+me.username+'_')&&!k.includes('_group_')).forEach(k=>names.add(k.slice(('nova_history_'+me.username+'_').length)));root.innerHTML='';if(!names.size){root.innerHTML='<div class="empty" style="min-height:180px"><div><div style="font-size:34px">✉</div><b>Henüz sohbet yok</b><p>Yeni sohbet başlatarak NOVA\'yı kullanmaya başla.</p></div></div>';return}const items=[];for(const name of names){const server=remote.find(x=>x.username===name);let list=readLocal(name);let preview=list.at(-1)?.text||'Sohbet';if(server?.ciphertext){try{let clear;if(server.deviceEnvelope){const local=await getDeviceMessagePrivateKey();clear=sodium.crypto_box_seal_open(unb64(server.ciphertext),unb64(local.publicKey),local.privateKey)}else if(privateKey){clear=sodium.crypto_box_seal_open(unb64(server.ciphertext),unb64(me.publicKey),privateKey)}if(clear){preview=sodium.to_string(clear);try{const payload=JSON.parse(preview);if(payload?.v===1)preview=payload.type==='image'?'📷 Fotoğraf':payload.type==='video'?'🎬 Video':'📄 '+(payload.name||'Belge')}catch{}}}catch{}}items.push({name,preview,createdAt:server?.createdAt||list.at(-1)?.createdAt||0,unread:server?.unread||0})}items.sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));for(const item of items){const row=document.createElement('div');row.className='conv';const av=document.createElement('div');av.className='conv-avatar';av.textContent=item.name[0]?.toUpperCase()||'?';const main=document.createElement('div');main.className='conv-main';const b=document.createElement('b');b.textContent='@'+item.name;const span=document.createElement('span');span.textContent=item.preview;main.append(b,span);row.append(av,main);if(item.unread){const badge=document.createElement('small');badge.textContent=String(item.unread);badge.style.cssText='background:#128c7e;color:white;border-radius:12px;padding:3px 7px';row.append(badge)}row.onclick=()=>void openChat(item.name);root.append(row)}};
 const history=()=>readLocal(activeGroupId?'group_'+activeGroupId:peer);
 const render=()=>{$('chatlog').innerHTML='';for(const m of history())bubble(m.text,m.mine,m.createdAt,m)};
-const bubble=(text,mine,at,message={})=>{const d=document.createElement('div');d.className='bubble'+(mine?' mine':'');const t=document.createElement('div');let payload=null;try{payload=JSON.parse(text)}catch{}if(payload?.v===1&&payload.attachmentId&&payload.key&&payload.iv){
+const bubble=(text,mine,at,message={})=>{const d=document.createElement('div');d.className='bubble'+(mine?' mine':'');const t=document.createElement('div');let payload=null;try{payload=JSON.parse(text)}catch{}if(payload?.attachmentId&&payload.key&&((payload.v===2&&payload.alg==='xchacha20poly1305-ietf'&&payload.nonce)||(payload.v===1&&payload.iv))){
  const loading=document.createElement('div');loading.textContent='🔒 Şifreli medya yükleniyor…';loading.style.cssText='padding:12px;color:#087e72';t.append(loading);
  void (async()=>{try{
   const media=await api('/media/encrypted/'+encodeURIComponent(payload.attachmentId),undefined,'GET');
   const binary=atob(media.ciphertext),cipher=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)cipher[i]=binary.charCodeAt(i);
-  const key=await crypto.subtle.importKey('raw',unb64(payload.key),{name:'AES-GCM'},false,['decrypt']);
-  const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(payload.iv),additionalData:new TextEncoder().encode(payload.attachmentId)},key,cipher);
+  let clear;
+  if(payload.v===2){
+   clear=sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null,cipher,sodium.from_string(payload.attachmentId),null,unb64(payload.nonce),unb64(payload.key));
+  }else{
+   const key=await crypto.subtle.importKey('raw',unb64(payload.key),{name:'AES-GCM'},false,['decrypt']);
+   clear=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(payload.iv),additionalData:new TextEncoder().encode(payload.attachmentId)},key,cipher));
+  }
   const blob=new Blob([clear],{type:payload.mimeType||media.mimeType||'application/octet-stream'}),url=URL.createObjectURL(blob);
   loading.remove();
   if(payload.type==='image'){const img=document.createElement('img');img.src=url;img.alt='Uçtan uca şifreli fotoğraf';img.loading='lazy';img.style.cssText='display:block;max-width:min(100%,320px);max-height:420px;border-radius:9px;object-fit:contain';t.append(img)}
@@ -295,9 +300,9 @@ async function sendEncryptedMediaFile(file,type){
  showMsg('Dosya cihazınızda şifreleniyor…');
  await ensureDeviceMessageKey();
  const attachmentId=crypto.randomUUID();
- const key=crypto.getRandomValues(new Uint8Array(32)),iv=crypto.getRandomValues(new Uint8Array(12));
- const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(attachmentId)},key,await file.arrayBuffer()));
- const toBase64=bytes=>{let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(binary)};
+ const key=sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES),nonce=sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+ const encrypted=sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(new Uint8Array(await file.arrayBuffer()),sodium.from_string(attachmentId),null,nonce,key);
+ const toBase64=bytes=>sodium.to_base64(bytes,sodium.base64_variants.ORIGINAL);
  let uploaded=null;
  try{
   uploaded=await api('/media/encrypted',{id:attachmentId,ciphertext:toBase64(encrypted),mimeType:mime});
