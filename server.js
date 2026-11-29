@@ -324,6 +324,7 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   const passwordHash = await argon2.hash(data.newPassword, { type: argon2.argon2id });
   const token = newToken();
   const client = await db.connect();
+  let revokedIds = [];
   try {
     await client.query('BEGIN');
     const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
@@ -335,6 +336,18 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: 'Bu cihaz iptal edilmiş. Kurtarma için yeni bir cihaz kaydı oluşturun.' });
     }
+    const revokedDevices = await client.query(
+      'UPDATE devices SET revoked_at=now() WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL RETURNING id',
+      [user.id, data.deviceId]
+    );
+    revokedIds = revokedDevices.rows.map(row => row.id);
+    if (revokedIds.length) {
+      await client.query('DELETE FROM message_device_envelopes WHERE device_id=ANY($1::uuid[])', [revokedIds]);
+      await client.query('DELETE FROM group_device_key_envelopes WHERE device_id=ANY($1::uuid[])', [revokedIds]);
+      await client.query('DELETE FROM group_device_message_envelopes WHERE device_id=ANY($1::uuid[])', [revokedIds]);
+    }
+    await client.query(`UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE
+      WHERE EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=chat_groups.id AND gm.user_id=$1)`, [user.id]);
     await client.query('UPDATE users SET password_hash=$1,password_vault=$2 WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
     await client.query('DELETE FROM sessions WHERE user_id=$1', [user.id]);
     if (existing.rowCount) {
@@ -346,6 +359,12 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
+  const userSockets = sockets.get(user.id);
+  for (const deviceId of revokedIds) {
+    const oldSocket = userSockets?.get(deviceId);
+    if (oldSocket) oldSocket.close(4001, 'Account recovered');
+    userSockets?.delete(deviceId);
+  }
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault, passwordVault: data.passwordVault });
 }));
 
