@@ -39,3 +39,21 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Run integration security tests
         run: npm run test:integration
+
+  mobile-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.13.1
+          cache: npm
+          cache-dependency-path: mobile/package.json
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+      - name: Type-check Expo client
+        working-directory: mobile
+        run: npm run typecheck
