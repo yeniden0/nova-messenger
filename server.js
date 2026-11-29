@@ -253,10 +253,29 @@ app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
   if (!q.rowCount || !(await argon2.verify(q.rows[0].password_hash, data.password))) {
     return res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
   }
-  const user = q.rows[0];
-  const token = newToken();
-  await db.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,last_seen_at=now(),revoked_at=NULL WHERE devices.user_id=EXCLUDED.user_id',[data.deviceId,user.id,data.deviceName,user.public_key]);
-  await db.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id,data.deviceId]);
+  const user = q.rows[0], token = newToken(), client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
+    if (existing.rowCount && existing.rows[0].user_id !== user.id) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Bu cihaz kimliği başka bir hesaba bağlı.' });
+    }
+    if (existing.rowCount && existing.rows[0].revoked_at) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Bu cihaz iptal edilmiş. Yeni bir cihaz kaydı oluşturmanız gerekiyor.' });
+    }
+    if (existing.rowCount) {
+      await client.query('UPDATE devices SET name=$1,last_seen_at=now() WHERE id=$2 AND user_id=$3', [data.deviceName,data.deviceId,user.id]);
+    } else {
+      await client.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4)', [data.deviceId,user.id,data.deviceName,user.public_key]);
+    }
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id,data.deviceId]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, passwordVault: user.password_vault });
 }));
 
@@ -286,12 +305,22 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
+    if (existing.rowCount && existing.rows[0].user_id !== user.id) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Bu cihaz kimliği başka bir hesaba bağlı.' });
+    }
+    if (existing.rowCount && existing.rows[0].revoked_at) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Bu cihaz iptal edilmiş. Kurtarma için yeni bir cihaz kaydı oluşturun.' });
+    }
     await client.query('UPDATE users SET password_hash=$1,password_vault=$2 WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
     await client.query('DELETE FROM sessions WHERE user_id=$1', [user.id]);
-    await client.query(
-      'INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,last_seen_at=now(),revoked_at=NULL WHERE devices.user_id=EXCLUDED.user_id',
-      [data.deviceId, user.id, data.deviceName, user.public_key]
-    );
+    if (existing.rowCount) {
+      await client.query('UPDATE devices SET name=$1,last_seen_at=now() WHERE id=$2 AND user_id=$3', [data.deviceName,data.deviceId,user.id]);
+    } else {
+      await client.query('INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4)', [data.deviceId,user.id,data.deviceName,user.public_key]);
+    }
     await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id, data.deviceId]);
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
