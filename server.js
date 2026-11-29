@@ -690,9 +690,13 @@ app.delete('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
     WHERE a.id=$1 AND a.uploader_id=$2
       AND NOT EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.attachment_id=a.id)
       AND NOT EXISTS (SELECT 1 FROM group_message_attachments gma WHERE gma.attachment_id=a.id)
-    RETURNING a.id
+    RETURNING a.id,a.storage_key AS "storageKey"
   `, [attachmentId, req.user.id]);
   if (!removed.rowCount) return res.status(404).json({ error: 'Silinebilecek sahipsiz medya bulunamadı.' });
+  if (removed.rows[0].storageKey && objectStore) {
+    try { await objectStore.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: removed.rows[0].storageKey })); }
+    catch (error) { console.error('NOVA orphan object cleanup failed:', error?.message || error); }
+  }
   res.status(204).end();
 }));
 
