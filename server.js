@@ -360,12 +360,19 @@ app.get('/api/groups/:id', auth, asyncRoute(async (req,res) => {
 }));
 app.post('/api/groups/:id/members', auth, asyncRoute(async(req,res)=>{
   const data=z.object({username:usernameSchema}).parse(req.body);
-  const admin=await db.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
-  if(!admin.rowCount)return res.status(403).json({error:'Üye eklemek için grup yöneticisi olmalısınız.'});
-  const user=await db.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=$1',[data.username.toLowerCase()]);
-  if(!user.rowCount)return res.status(404).json({error:'Kullanıcı bulunamadı.'});
-  await db.query("INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT DO NOTHING",[req.params.id,user.rows[0].id]);
-  res.status(201).json({member:user.rows[0]});
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+    if(!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Üye eklemek için grup yöneticisi olmalısınız.'});}
+    const user=await client.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=$1',[data.username.toLowerCase()]);
+    if(!user.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Kullanıcı bulunamadı.'});}
+    const added=await client.query("INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT DO NOTHING RETURNING user_id",[req.params.id,user.rows[0].id]);
+    await client.query('COMMIT');
+    res.status(added.rowCount?201:200).json({member:user.rows[0],alreadyMember:!added.rowCount});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.patch('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>{
   const name=usernameSchema.parse(req.params.username).toLowerCase();
