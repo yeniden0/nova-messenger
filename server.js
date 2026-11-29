@@ -391,19 +391,26 @@ app.patch('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>
 }));
 app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=>{
   const name=usernameSchema.parse(req.params.username).toLowerCase();
-  const target=await db.query('SELECT id FROM users WHERE username=$1',[name]);
-  if(!target.rowCount)return res.status(404).json({error:'Kullanıcı bulunamadı.'});
-  const isSelf=target.rows[0].id===req.user.id;
-  const admin=await db.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
-  if(!isSelf&&!admin.rowCount)return res.status(403).json({error:'Üye çıkarmak için grup yöneticisi olmalısınız.'});
-  const member=await db.query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
-  if(!member.rowCount)return res.status(404).json({error:'Bu kullanıcı grup üyesi değil.'});
-  if(member.rows[0].role==='admin'){
-    const admins=await db.query("SELECT count(*)::int AS n FROM group_members WHERE group_id=$1 AND role='admin'",[req.params.id]);
-    if(admins.rows[0].n<=1)return res.status(400).json({error:'Son yönetici gruptan ayrılamaz.'});
-  }
-  await db.query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
-  res.json({ok:true});
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const target=await client.query('SELECT id FROM users WHERE username=$1',[name]);
+    if(!target.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Kullanıcı bulunamadı.'});}
+    const isSelf=target.rows[0].id===req.user.id;
+    const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+    if(!isSelf&&!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Üye çıkarmak için grup yöneticisi olmalısınız.'});}
+    const member=await client.query('SELECT role FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
+    if(!member.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Bu kullanıcı grup üyesi değil.'});}
+    if(member.rows[0].role==='admin'){
+      const admins=await client.query("SELECT count(*)::int AS n FROM group_members WHERE group_id=$1 AND role='admin'",[req.params.id]);
+      if(admins.rows[0].n<=1){await client.query('ROLLBACK');return res.status(400).json({error:'Son yönetici gruptan ayrılamaz.'});}
+    }
+    await client.query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
+    await client.query('COMMIT');
+    res.json({ok:true});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
   const data=z.object({envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(13000000)})).min(1).max(100)}).parse(req.body);
