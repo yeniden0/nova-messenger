@@ -134,6 +134,20 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   const lateDeviceDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, secondDeviceSession.token);
   assert.equal(lateDeviceDownload.status, 404, 'a device added after message delivery has no retroactive media access');
 
+  const revokeLateDevice = await api(`/api/devices/${secondDeviceId}`, recipient.token, 'DELETE');
+  assert.equal(revokeLateDevice.status, 200, 'account owner can revoke another active device');
+  const revokedDeviceLogin = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      username: recipient.username,
+      password: recipient.password,
+      deviceId: secondDeviceId,
+      deviceName: 'Revoked device'
+    })
+  });
+  assert.equal(revokedDeviceLogin.status, 403, 'revoked device IDs cannot be silently reactivated by login');
+
   const senderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, sender.token);
   assert.equal(senderDownload.status, 200, 'sender device self-envelope permits download');
   const outsiderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, outsider.token);
