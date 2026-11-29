@@ -13,7 +13,7 @@ const APP_LINK_BASE = (process.env.EXPO_PUBLIC_APP_LINK_BASE || API).replace(/\/
 type User = { id: string; username: string; publicKey: string };
 type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string; sender?: string; keyEpoch?: number };
 type GroupMember = { username: string; publicKey?: string; role: 'admin' | 'member' };
-type GroupSummary = { id: string; name: string; role: 'admin' | 'member'; memberCount?: number; members?: GroupMember[] };
+type GroupSummary = { id: string; name: string; role: 'admin' | 'member'; memberCount?: number; keyEpoch?: number; members?: GroupMember[] };
 type ActiveGroup = GroupSummary & { members: GroupMember[] };
 
 const b64 = (bytes: Uint8Array) => sodium.to_base64(bytes, sodium.base64_variants.URLSAFE_NO_PADDING);
@@ -790,6 +790,9 @@ export default function Home() {
       } else {
         throw new Error('Bu cihaz için grup anahtarı bulunamadı.');
       }
+      group.keyEpoch = Number(keyState.keyEpoch);
+      activeGroupRef.current = group;
+      setActiveGroup(group);
 
       const remote = await api(`/api/groups/${encodeURIComponent(groupId)}/device-messages`, undefined, 'GET');
       const historyKey = `group_${groupId}`;
@@ -863,11 +866,42 @@ export default function Home() {
   const send = async () => {
     try {
       const currentPeer = peerRef.current;
+      const currentGroup = activeGroupRef.current;
       const current = meRef.current;
       const text = draft.trim();
 
-      if (!currentPeer || !current || !text) return;
+      if (!current || !text) return;
 
+      if (currentGroup) {
+        const epoch = Number(currentGroup.keyEpoch || 0);
+        const groupKey = groupKeyCacheRef.current.get(`${currentGroup.id}:${epoch}`);
+        if (!groupKey || !epoch) throw new Error('Grup anahtarı yüklenmedi. Sohbeti yeniden açın.');
+        const devices = await getGroupDevices(currentGroup.members);
+        const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+        const payload = sodium.from_string(JSON.stringify({
+          v: 2,
+          epoch,
+          nonce: b64(nonce),
+          ciphertext: b64(sodium.crypto_secretbox_easy(sodium.from_string(text), nonce, groupKey))
+        }));
+        const envelopes = devices.map((device: any) => ({
+          deviceId: device.id,
+          ciphertext: b64(sodium.crypto_box_seal(payload, unb64(device.publicKey)))
+        }));
+        const result = await api(`/api/groups/${encodeURIComponent(currentGroup.id)}/device-messages`, { envelopes });
+        await saveMessage(`group_${currentGroup.id}`, {
+          id: result.id,
+          text,
+          mine: true,
+          createdAt: result.createdAt,
+          sender: current.username,
+          keyEpoch: result.keyEpoch || epoch
+        });
+        setDraft('');
+        return;
+      }
+
+      if (!currentPeer) return;
       await ensureDeviceMessageKey();
       const [recipientDevices, senderDevices] = await Promise.all([
         api(`/api/users/${encodeURIComponent(currentPeer.username)}/devices`, undefined, 'GET'),
