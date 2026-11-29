@@ -22,6 +22,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const sockets = new Map();
 const sendToUser = (userId, packet) => { const devices=sockets.get(userId); if(!devices)return; const raw=JSON.stringify(packet); for(const ws of devices.values())if(ws.readyState===WebSocket.OPEN){try{ws.send(raw)}catch{}} };
+const sendToDevice = (userId, deviceId, packet) => { const ws=sockets.get(userId)?.get(deviceId); if(ws?.readyState===WebSocket.OPEN){try{ws.send(JSON.stringify(packet))}catch{}} };
 const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
 const passwordSchema = z.string().min(12).max(200);
 const publicKeySchema = z.string().min(40).max(5000);
