@@ -26,6 +26,7 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 - The server stores opaque ciphertext and cannot decrypt media using server-held data.
 - The file key and nonce are included only in the per-device sealed-box message payload, not in the upload request.
 - Download authorization is device-specific and requires a stored message envelope for the requesting device.
+- The legacy direct-message endpoint returns HTTP 426 whenever either participant has an active enrolled device key, preventing downgrade to account-key ciphertext for those accounts.
 - XChaCha20-Poly1305 authenticates the encrypted file and its attachment identifier. Web clients retain a read-only compatibility branch for earlier AES-GCM media payloads. The message envelope protects the file key and metadata.
 - The current implementation buffers each file in client memory and sends one encrypted object; it is not a streaming/resumable upload protocol.
 - PostgreSQL stores media bytes directly. A dedicated object-storage backend, quotas, retention policy, abuse controls and lifecycle cleanup still need production design.
