@@ -129,6 +129,7 @@ export default function Home() {
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [groupNameDraft, setGroupNameDraft] = useState('');
   const [groupMembersDraft, setGroupMembersDraft] = useState('');
+  const [groupMemberAddDraft, setGroupMemberAddDraft] = useState('');
   const [activeGroup, setActiveGroup] = useState<ActiveGroup|null>(null);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -768,6 +769,39 @@ export default function Home() {
     } catch (error: any) {
       Alert.alert('Grup oluşturulamadı', error?.message || 'İşlem başarısız.');
     }
+  };
+
+  const addGroupMember = async () => {
+    const group = activeGroupRef.current;
+    const username = groupMemberAddDraft.trim().replace(/^@/, '').toLowerCase();
+    if (!group || group.role !== 'admin' || !username) return;
+    try {
+      await api(`/api/groups/${encodeURIComponent(group.id)}/members`, { username });
+      setGroupMemberAddDraft('');
+      await loadGroups();
+      await openGroup(group.id);
+    } catch (error: any) {
+      Alert.alert('Üye eklenemedi', error?.message || 'İşlem başarısız.');
+    }
+  };
+
+  const removeGroupMember = async (username: string) => {
+    const group = activeGroupRef.current;
+    if (!group || group.role !== 'admin' || username === meRef.current?.username) return;
+    Alert.alert('Grup üyesini çıkar', `@${username} gruptan çıkarılsın mı? Grup anahtarı yenilenecek.`, [
+      { text: 'Vazgeç', style: 'cancel' },
+      { text: 'Çıkar', style: 'destructive', onPress: () => {
+        void (async () => {
+          try {
+            await api(`/api/groups/${encodeURIComponent(group.id)}/members/${encodeURIComponent(username)}`, {}, 'DELETE');
+            await loadGroups();
+            await openGroup(group.id);
+          } catch (error: any) {
+            Alert.alert('Üye çıkarılamadı', error?.message || 'İşlem başarısız.');
+          }
+        })();
+      } }
+    ]);
   };
 
   const openGroup = async (groupId: string) => {
