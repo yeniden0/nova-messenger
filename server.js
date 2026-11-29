@@ -543,7 +543,7 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
       const targetUserId = envelope.userId;
       const target = sockets.get(targetUserId)?.get(envelope.deviceId);
       if (target?.readyState === WebSocket.OPEN) {
-        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,ciphertext:envelope.ciphertext,deviceEnvelope:true,mine:targetUserId===req.user.id,attachmentIds:data.attachmentIds,createdAt:saved.rows[0].created_at})); } catch {}
+        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,to:data.to.toLowerCase(),ciphertext:envelope.ciphertext,deviceEnvelope:true,mine:targetUserId===req.user.id,attachmentIds:data.attachmentIds,createdAt:saved.rows[0].created_at})); } catch {}
       }
     }
     res.status(201).json({ id, createdAt: saved.rows[0].created_at, deviceEnvelope: true, attachmentIds: data.attachmentIds });
