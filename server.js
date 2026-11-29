@@ -415,6 +415,8 @@ app.delete('/api/devices/:id',auth,asyncRoute(async(req,res)=>{
   if(!removed.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Aktif cihaz bulunamadı.'});}
   await client.query('DELETE FROM sessions WHERE device_id=$1',[req.params.id]);
   await client.query('DELETE FROM message_device_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query('DELETE FROM group_device_key_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query('DELETE FROM group_device_message_envelopes WHERE device_id=$1',[req.params.id]);
   await client.query('COMMIT');
   const socketsForUser=sockets.get(req.user.id);const old=socketsForUser?.get(req.params.id);if(old)old.close(4001,'Device revoked');socketsForUser?.delete(req.params.id);
   res.json({ok:true});
@@ -764,8 +766,9 @@ app.post('/api/groups/:id/members', auth, asyncRoute(async(req,res)=>{
   const client=await db.connect();
   try{
     await client.query('BEGIN');
-    const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    const group=await client.query('SELECT id,device_encryption_enabled AS "deviceEncryptionEnabled" FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    if(group.rows[0].deviceEncryptionEnabled){await client.query('ROLLBACK');return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor. Eski grup mesaj yolu kapatıldı.'});}
     const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
     if(!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Üye eklemek için grup yöneticisi olmalısınız.'});}
     const user=await client.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=$1',[data.username.toLowerCase()]);
@@ -856,8 +859,9 @@ app.post('/api/groups/:id/keys', auth, asyncRoute(async(req,res)=>{
   const client=await db.connect();
   try{
     await client.query('BEGIN');
-    const group=await client.query('SELECT id,key_epoch AS "keyEpoch",key_rotation_required AS "rotationRequired" FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    const group=await client.query('SELECT id,key_epoch AS "keyEpoch",key_rotation_required AS "rotationRequired",device_encryption_enabled AS "deviceEncryptionEnabled" FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    if(group.rows[0].deviceEncryptionEnabled){await client.query('ROLLBACK');return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor. Eski grup anahtar yolu kapatıldı.'});}
     const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
     if(!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Grup anahtarını yalnızca yönetici yenileyebilir.'});}
     const roster=await client.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
@@ -877,16 +881,19 @@ app.post('/api/groups/:id/keys', auth, asyncRoute(async(req,res)=>{
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.get('/api/groups/:id/keys/current', auth, asyncRoute(async(req,res)=>{
-  const q=await db.query(`SELECT g.key_epoch AS "keyEpoch",g.key_rotation_required AS "rotationRequired",e.ciphertext
+  const q=await db.query(`SELECT g.key_epoch AS "keyEpoch",g.key_rotation_required AS "rotationRequired",g.device_encryption_enabled AS "deviceEncryptionEnabled",e.ciphertext
     FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id AND gm.user_id=$2
     LEFT JOIN group_key_envelopes e ON e.group_id=g.id AND e.epoch=g.key_epoch AND e.recipient_id=$2
     WHERE g.id=$1`,[req.params.id,req.user.id]);
   if(!q.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
+  if(q.rows[0].deviceEncryptionEnabled)return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor.'});
   res.json(q.rows[0]);
 }));
 app.get('/api/groups/:id/keys/:epoch', auth, asyncRoute(async(req,res)=>{
   const epoch=Number(req.params.epoch);
   if(!Number.isSafeInteger(epoch)||epoch<1)return res.status(400).json({error:'Anahtar dönemi geçersiz.'});
+  const mode=await db.query('SELECT device_encryption_enabled FROM chat_groups WHERE id=$1',[req.params.id]);
+  if(mode.rows[0]?.device_encryption_enabled)return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor.'});
   const q=await db.query(`SELECT e.ciphertext FROM group_key_envelopes e
     JOIN group_members gm ON gm.group_id=e.group_id AND gm.user_id=e.recipient_id
     WHERE e.group_id=$1 AND e.epoch=$2 AND e.recipient_id=$3`,[req.params.id,epoch,req.user.id]);
@@ -1104,6 +1111,8 @@ app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
 }));
 
 app.get('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
+  const mode=await db.query('SELECT device_encryption_enabled FROM chat_groups WHERE id=$1',[req.params.id]);
+  if(mode.rows[0]?.device_encryption_enabled)return res.status(426).json({error:'Bu grup cihaz bazlı şifreleme kullanıyor.'});
   const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",gm.key_epoch AS "keyEpoch",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
     FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
     JOIN group_message_envelopes e ON e.message_id=gm.id AND e.recipient_id=$2
