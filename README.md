@@ -148,3 +148,6 @@ Cihaz başına bağımsız mesaj anahtarına geçiş için henüz uygulanmamış
 
 
 **Cihaz anahtarı geçişi:** İlk sunucu temeli eklendi: cihaz başına ayrı mesaj açık anahtarı kaydı ve etkin cihaz anahtarı sorgulama API'leri. Bu henüz mesajları cihaz bazında şifrelemez; istemci anahtar üretimi ve mesaj başına cihaz zarfları sonraki aşamalardır. Ayrıntı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md).
+
+
+**Cihaz bazlı doğrudan mesajlar:** Web istemcisi artık etkin her gönderici ve alıcı cihazı için ayrı sealed-box zarfı oluşturur. Sunucu tam cihaz zarfı kapsamını doğrular, her cihaz için ayrı saklar ve teslim onayını cihaz bazında takip eder. Etkin cihazlardan herhangi birinde mesaj anahtarı yoksa gönderim reddedilir; cihaz sessizce atlanmaz. Expo mobil istemcisi henüz bu protokole geçirilmediğinden mobil cihazlarda uçtan uca test tamamlanmamıştır. Yeni cihazlar, katılmadan önce gönderilmiş cihaz-zarfı mesajlarının geçmişine otomatik erişemez. Ayrıntılar: [cihaz anahtarı geçiş tasarımı](docs/DEVICE_CRYPTO_MIGRATION.md).
