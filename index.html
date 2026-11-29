@@ -113,7 +113,7 @@ async function restoreSession(){
  try{
   const d=await api('/me',undefined,'GET');
   let secret=null;
-  try{const saved=localStorage.getItem('nova_private_'+u);if(saved&&window.sodium)secret=unb64(saved)}catch(e){console.warn('NOVA local key unavailable',e)}
+  try{await sodium.ready;const saved=localStorage.getItem('nova_private_'+u);if(saved)secret=unb64(saved)}catch(e){console.warn('NOVA local key unavailable',e)}
   enter({token:t,user:d},secret);
   if(!secret)showMsg('Oturum açık. Bu cihazda şifreleme anahtarı bulunamadı; mesaj geçmişini açmak için kurtarma anahtarı gerekir.',false);
  }catch(e){
