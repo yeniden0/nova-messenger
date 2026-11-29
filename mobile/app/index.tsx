@@ -465,11 +465,14 @@ export default function Home() {
       if (!privateBytes) throw new Error('Kurtarma anahtarı yanlış.');
 
       const passwordVault = await makePasswordVault(privateBytes, newPassword);
+      const deviceId = await getDeviceId();
       const result = await api('/api/recover', {
         username: name,
         recoveryKey: recoveryKeyInput.trim(),
         newPassword,
-        passwordVault
+        passwordVault,
+        deviceId,
+        deviceName: getDeviceName()
       }, 'POST', '');
 
       await storeSession(result.token, result.user, b64(privateBytes));
