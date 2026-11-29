@@ -1040,6 +1040,7 @@ export default function Home() {
         });
         return;
       }
+      if (!currentPeer) throw new Error('Bire bir sohbet bulunamadı.');
       const [recipientDevices, senderDevices] = await Promise.all([
         api(`/api/users/${encodeURIComponent(currentPeer.username)}/devices`, undefined, 'GET'),
         api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET')
