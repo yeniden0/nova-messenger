@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+
+const databaseUrl = process.env.NOVA_TEST_DATABASE_URL;
+test('NOVA group authorization and membership invariants', { skip: !databaseUrl }, async t => {
+  const port = await new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const value = probe.address().port;
+      probe.close(error => error ? reject(error) : resolve(value));
+    });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, DATABASE_URL: databaseUrl, PORT: String(port), ALLOWED_ORIGIN: '' },
+    stdio: 'ignore'
+  });
+  t.after(() => { child.kill('SIGTERM'); });
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    if (child.exitCode !== null) throw new Error(`NOVA test server exited with code ${child.exitCode}`);
+    try {
+      const response = await fetch(`${base}/api/health`);
+      if (response.ok) { ready = true; break; }
+    } catch {}
+    await delay(500);
+  }
+  assert.equal(ready, true, 'NOVA server did not become ready against NOVA_TEST_DATABASE_URL');
+
+  const suffix = randomBytes(5).toString('hex');
+  async function register(label) {
+    const username = `${label}_${suffix}`;
+    const response = await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username,
+        password: `Strong-Test-Password-${randomUUID()}!`,
+        publicKey: randomBytes(48).toString('base64'),
+        recoveryKey: randomBytes(32).toString('base64'),
+        recoveryVault: randomBytes(48).toString('base64'),
+        passwordVault: randomBytes(48).toString('base64')
+      })
+    });
+    assert.equal(response.status, 201, `registration failed for ${username}`);
+    const body = await response.json();
+    return { username, token: body.token };
+  }
+  async function api(path, token, method='GET', body) {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    return { status: response.status, body: await response.json() };
+  }
+
+  const alice = await register('alice');
+  const bob = await register('bob');
+  const outsider = await register('out');
+
+  const created = await api('/api/groups', alice.token, 'POST', {
+    name: 'Security test group', members: [bob.username]
+  });
+  assert.equal(created.status, 201);
+  const groupId = created.body.id;
+
+  const forgedEnvelopes = [alice, bob].map(user => ({
+    username: user.username, ciphertext: randomBytes(32).toString('base64')
+  }));
+  const outsiderPost = await api(`/api/groups/${groupId}/messages`, outsider.token, 'POST', {
+    envelopes: forgedEnvelopes
+  });
+  assert.equal(outsiderPost.status, 403, 'non-member must not post to a group');
+
+  const outsiderRead = await api(`/api/groups/${groupId}/messages`, outsider.token);
+  assert.equal(outsiderRead.status, 404, 'non-member must not read group history');
+
+  const duplicate = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
+    envelopes: [...forgedEnvelopes, forgedEnvelopes[0]]
+  });
+  assert.equal(duplicate.status, 400, 'duplicate recipient envelopes must be rejected');
+
+  const validSend = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
+    envelopes: forgedEnvelopes
+  });
+  assert.equal(validSend.status, 201, 'current member with one envelope per member may send');
+
+  const lastAdminDemotion = await api(
+    `/api/groups/${groupId}/members/${alice.username}`, alice.token, 'PATCH', { role: 'member' }
+  );
+  assert.equal(lastAdminDemotion.status, 400, 'last admin must not demote themselves');
+
+  const bobSend = await api(`/api/groups/${groupId}/messages`, bob.token, 'POST', {
+    envelopes: [...forgedEnvelopes]
+  });
+  assert.equal(bobSend.status, 201, 'ordinary current member may send');
+});
