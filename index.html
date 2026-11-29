@@ -326,7 +326,7 @@ async function sendEncryptedGroupMediaFile(file,type){
  if(!file||!activeGroupId)throw Error('Önce bir grup sohbeti açın.');
  if(file.size>7*1024*1024)throw Error('Bu sürümde dosya en fazla 7 MB olabilir.');
  const mime=file.type||'application/octet-stream';
- if(!/^(image|video|application|audio)\\//i.test(mime))throw Error('Desteklenmeyen dosya türü.');
+ if(!/^(image|video|application|audio)\//i.test(mime))throw Error('Desteklenmeyen dosya türü.');
  if(!activeGroupKey)throw Error('Grup şifreleme anahtarı yüklenmedi; sohbeti yeniden açın.');
  showMsg('Grup medyası cihazınızda şifreleniyor…');
  await ensureDeviceMessageKey();
