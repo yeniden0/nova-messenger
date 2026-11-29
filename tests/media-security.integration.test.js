@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+
+const databaseUrl = process.env.NOVA_TEST_DATABASE_URL;
+
+test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUrl }, async t => {
+  const port = await new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const value = probe.address().port;
+      probe.close(error => error ? reject(error) : resolve(value));
+    });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    env: { ...process.env, DATABASE_URL: databaseUrl, PORT: String(port), ALLOWED_ORIGIN: '' },
+    stdio: 'ignore'
+  });
+  t.after(() => child.kill('SIGTERM'));
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    if (child.exitCode !== null) throw new Error(`NOVA test server exited with code ${child.exitCode}`);
+    try {
+      const response = await fetch(`${base}/api/health`);
+      if (response.ok) { ready = true; break; }
+    } catch {}
+    await delay(500);
+  }
+  assert.equal(ready, true, 'NOVA server did not become ready');
+
+  const suffix = randomBytes(5).toString('hex');
+  async function register(label) {
+    const username = `${label}_${suffix}`;
+    const password = `Strong-Test-Password-${randomUUID()}!`;
+    const deviceId = randomUUID();
+    const response = await fetch(`${base}/api/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username, password, publicKey: randomBytes(48).toString('base64'),
+        deviceId, deviceName: 'Media test device',
+        recoveryKey: randomBytes(32).toString('base64'),
+        recoveryVault: randomBytes(48).toString('base64'),
+        passwordVault: randomBytes(48).toString('base64')
+      })
+    });
+    assert.equal(response.status, 201);
+    const body = await response.json();
+    const token = body.token;
+    const key = randomBytes(32).toString('base64url');
+    const enrolled = await api('/api/devices/me/message-key', token, 'PUT', { publicKey: key });
+    assert.equal(enrolled.status, 200);
+    return { username, token, deviceId };
+  }
+  async function api(path, token, method = 'GET', body) {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    const parsed = await response.json().catch(() => ({}));
+    return { status: response.status, body: parsed };
+  }
+
+  const sender = await register('media_sender');
+  const recipient = await register('media_recipient');
+  const outsider = await register('media_outsider');
+
+  const clearFixture = randomBytes(4096);
+  const opaqueCiphertext = Buffer.concat([clearFixture, randomBytes(16)]).toString('base64');
+  const uploaded = await api('/api/media/encrypted', sender.token, 'POST', {
+    ciphertext: opaqueCiphertext,
+    mimeType: 'application/octet-stream'
+  });
+  assert.equal(uploaded.status, 201, 'authenticated device can upload encrypted opaque bytes');
+  assert.equal(uploaded.body.byteSize, Buffer.from(opaqueCiphertext, 'base64').length);
+
+  const sent = await api('/api/messages/device-envelopes', sender.token, 'POST', {
+    to: recipient.username,
+    recipientEnvelopes: [{ deviceId: recipient.deviceId, ciphertext: randomBytes(64).toString('base64') }],
+    senderEnvelopes: [{ deviceId: sender.deviceId, ciphertext: randomBytes(64).toString('base64') }],
+    attachmentIds: [uploaded.body.id]
+  });
+  assert.equal(sent.status, 201, 'attachment reference and all device envelopes commit together');
+
+  const recipientDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, recipient.token);
+  assert.equal(recipientDownload.status, 200, 'recipient device with a message envelope can download ciphertext');
+  assert.equal(recipientDownload.body.ciphertext, opaqueCiphertext, 'server returns exact ciphertext without decrypting it');
+  assert.equal(recipientDownload.body.mimeType, 'application/octet-stream');
+
+  const senderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, sender.token);
+  assert.equal(senderDownload.status, 200, 'sender device self-envelope permits download');
+  const outsiderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, outsider.token);
+  assert.equal(outsiderDownload.status, 404, 'unrelated account cannot discover or download the attachment');
+
+  const notOwned = await api('/api/messages/device-envelopes', outsider.token, 'POST', {
+    to: recipient.username,
+    recipientEnvelopes: [{ deviceId: recipient.deviceId, ciphertext: randomBytes(64).toString('base64') }],
+    senderEnvelopes: [{ deviceId: outsider.deviceId, ciphertext: randomBytes(64).toString('base64') }],
+    attachmentIds: [uploaded.body.id]
+  });
+  assert.equal(notOwned.status, 409, 'another account cannot attach an uploader-owned media object');
+
+  const invalidBase64 = await api('/api/media/encrypted', sender.token, 'POST', {
+    ciphertext: 'not-valid-base64-data!!',
+    mimeType: 'image/png'
+  });
+  assert.notEqual(invalidBase64.status, 201, 'malformed ciphertext is rejected');
+});
