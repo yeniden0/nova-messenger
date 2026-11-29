@@ -109,6 +109,16 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   });
   assert.equal(notOwned.status, 409, 'another account cannot attach an uploader-owned media object');
 
+  const orphanId = randomUUID();
+  const orphan = await api('/api/media/encrypted', sender.token, 'POST', {
+    id: orphanId,
+    ciphertext: Buffer.concat([randomBytes(32), randomBytes(16)]).toString('base64'),
+    mimeType: 'application/octet-stream'
+  });
+  assert.equal(orphan.status, 201, 'unlinked ciphertext can be staged before message submission');
+  const orphanDeleted = await api(`/api/media/encrypted/${orphanId}`, sender.token, 'DELETE');
+  assert.equal(orphanDeleted.status, 204, 'uploader can delete an unlinked orphan upload');
+
   const invalidBase64 = await api('/api/media/encrypted', sender.token, 'POST', {
     id: randomUUID(),
     ciphertext: 'not-valid-base64-data!!',
