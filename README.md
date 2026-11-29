@@ -78,3 +78,13 @@ Grup mesajlarının düz metni sunucuya gönderilmez. İstemci, mesajı her akti
 Yeni eklenen üyeler, katılmadan önceki mesajların zarfına erişemez. Üyelikten çıkarılan kullanıcı, sunucu API'si üzerinden yeni grup mesajlarını alamaz; daha önce cihazına indirdiği içeriğin kopyalarını geri almak teknik olarak mümkün değildir. Üye ekleme/çıkarma sonrasında grup anahtarlarını döndürme ve gerçek istemci arayüzü henüz tamamlanmamıştır.
 
 Bu uç noktalar `feature/whatsapp-parity` dalındadır; canlı veritabanına uygulanmış veya üretime dağıtılmış değildir.
+
+### Grup güvenlik entegrasyon testi
+
+Bu test, gerçek PostgreSQL bağlantısı ve ayrı bir **geçici/test veritabanı** gerektirir. Üretim veritabanını kesinlikle kullanmayın. Test kayıtları veritabanında kalır; bu nedenle test için tek kullanımlık, silinebilir bir veritabanı oluşturun.
+
+```bash
+NOVA_TEST_DATABASE_URL="postgresql://..." npm run test:integration
+```
+
+Test sunucuyu ayrı bir yerel portta başlatır ve şu kontrolleri yapar: grup üyesi olmayanın mesaj gönderememesi/okuyamaması, yinelenen alıcı zarfının reddedilmesi, geçerli üyelerin mesaj gönderebilmesi ve son yöneticinin kendi rolünü düşürememesi. `NOVA_TEST_DATABASE_URL` tanımlı değilse Node test runner testi atlar. Bu testin kaynak kodda bulunması, testin gerçek PostgreSQL üzerinde çalıştırıldığı anlamına gelmez.
