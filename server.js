@@ -352,6 +352,16 @@ wss.on('connection', ws => {
           }
         }
       }
+      if (message.type === 'typing' && typeof message.to === 'string') {
+        const target = await db.query('SELECT id FROM users WHERE username=$1', [message.to.toLowerCase()]);
+        if (target.rowCount && target.rows[0].id !== ws.userId) {
+          const recipientSocket = sockets.get(target.rows[0].id);
+          if (recipientSocket?.readyState === WebSocket.OPEN) {
+            const sender = await db.query('SELECT username FROM users WHERE id=$1', [ws.userId]);
+            recipientSocket.send(JSON.stringify({ type: 'typing', from: sender.rows[0]?.username || '', active: message.active === true }));
+          }
+        }
+      }
       if (message.type === 'call_signal' && typeof message.to === 'string' && message.signal && typeof message.signal === 'object') {
         const rawSignal = JSON.stringify(message.signal);
         if (rawSignal.length > 64000) return;
