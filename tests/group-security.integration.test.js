@@ -161,10 +161,17 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
 
   const sendBeforeRecipientEnrollment = await api('/api/messages/device-envelopes',alice.token,'POST',{
     to:bob.username,
-    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')}],
+    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:bobSecondDeviceId,ciphertext:randomBytes(64).toString('base64')}],
     senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:pairedDeviceId,ciphertext:randomBytes(64).toString('base64')}]
   });
   assert.equal(sendBeforeRecipientEnrollment.status,409,'sender cannot silently omit an active recipient device without a message key');
+  const bobSecondDeviceId=randomUUID();
+  const bobSecondLogin=await fetch(`${base}/api/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:bob.username,password:bob.password,deviceId:bobSecondDeviceId,deviceName:'Bob second CI device'})});
+  assert.equal(bobSecondLogin.status,200,'recipient can log in on a second device');
+  const bobSecondSession=await bobSecondLogin.json();
+  const bobSecondMessageKey=randomBytes(32).toString('base64url');
+  const bobSecondEnroll=await api('/api/devices/me/message-key',bobSecondSession.token,'PUT',{publicKey:bobSecondMessageKey});
+  assert.equal(bobSecondEnroll.status,200,'recipient second device enrolls an independent message key');
   const bobMessageKey = randomBytes(32).toString('base64url');
   const bobKeyEnroll = await api('/api/devices/me/message-key',bob.token,'PUT',{publicKey:bobMessageKey});
   assert.equal(bobKeyEnroll.status,200,'recipient device enrolls its own message key');
@@ -189,6 +196,16 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   assert.equal(aliceDeviceMessage.ciphertext.length>40,true,'sender history returns its own device envelope');
   const pendingBob = await api('/api/messages/pending',bob.token);
   assert.equal(pendingBob.body.messages.some(message=>message.id===completeEnvelopeSet.body.id && message.deviceEnvelope),true,'pending delivery returns the current device envelope');
+  const pendingBobSecond=await api('/api/messages/pending',bobSecondSession.token);
+  assert.equal(pendingBobSecond.body.messages.some(message=>message.id===completeEnvelopeSet.body.id),true,'second recipient device receives its own pending envelope');
+  const ackBobPrimary=await api(`/api/messages/${completeEnvelopeSet.body.id}/ack`,bob.token,'POST',{});
+  assert.equal(ackBobPrimary.status,200);
+  const stillPendingSecond=await api('/api/messages/pending',bobSecondSession.token);
+  assert.equal(stillPendingSecond.body.messages.some(message=>message.id===completeEnvelopeSet.body.id),true,'message remains pending until every recipient device acknowledges');
+  const ackBobSecond=await api(`/api/messages/${completeEnvelopeSet.body.id}/ack`,bobSecondSession.token,'POST',{});
+  assert.equal(ackBobSecond.status,200);
+  const pendingAfterBoth=await api('/api/messages/pending',bob.token);
+  assert.equal(pendingAfterBoth.body.messages.some(message=>message.id===completeEnvelopeSet.body.id),false,'all device acknowledgements complete delivery');
   const wrongDeviceEnvelope = await api('/api/messages/device-envelopes',alice.token,'POST',{
     to:bob.username,
     recipientEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')}],
