@@ -293,6 +293,7 @@ async function sendEncryptedMediaFile(file,type){
  const mime=file.type||'application/octet-stream';
  if(!/^(image|video|application|audio)\//i.test(mime))throw Error('Desteklenmeyen dosya türü.');
  showMsg('Dosya cihazınızda şifreleniyor…');
+ await ensureDeviceMessageKey();
  const attachmentId=crypto.randomUUID();
  const key=crypto.getRandomValues(new Uint8Array(32)),iv=crypto.getRandomValues(new Uint8Array(12));
  const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(attachmentId)},key,await file.arrayBuffer()));
