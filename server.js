@@ -496,6 +496,15 @@ app.get('/api/groups/:id/keys/current', auth, asyncRoute(async(req,res)=>{
   if(!q.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
   res.json(q.rows[0]);
 }));
+app.get('/api/groups/:id/keys/:epoch', auth, asyncRoute(async(req,res)=>{
+  const epoch=Number(req.params.epoch);
+  if(!Number.isSafeInteger(epoch)||epoch<1)return res.status(400).json({error:'Anahtar dönemi geçersiz.'});
+  const q=await db.query(`SELECT e.ciphertext FROM group_key_envelopes e
+    JOIN group_members gm ON gm.group_id=e.group_id AND gm.user_id=e.recipient_id
+    WHERE e.group_id=$1 AND e.epoch=$2 AND e.recipient_id=$3`,[req.params.id,epoch,req.user.id]);
+  if(!q.rowCount)return res.status(404).json({error:'Bu anahtar dönemi için erişiminiz yok.'});
+  res.json({epoch,ciphertext:q.rows[0].ciphertext});
+}));
 app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
   const client=await db.connect();
   try{
