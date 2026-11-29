@@ -926,15 +926,8 @@ export default function Home() {
         const uri = audioRecorder.uri;
         if (!uri) throw new Error('Ses kaydı dosyası oluşturulamadı.');
         if (duration > 120_000) throw new Error('Sesli mesaj en fazla 2 dakika olabilir.');
-        const recording = new File(uri);
-        const bytes = await recording.bytes();
         await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false });
-        await sendEncryptedFile({
-          uri,
-          name: 'nova-voice-' + Date.now() + '.m4a',
-          mimeType: 'audio/mp4',
-          bytes
-        }, 'audio');
+        await sendEncryptedFile(uri, 'nova-voice-' + Date.now() + '.m4a', 'audio/mp4', 'audio');
       } else {
         const permission = await AudioModule.requestRecordingPermissionsAsync();
         if (!permission.granted) throw new Error('Sesli mesaj için mikrofon izni gerekli.');
