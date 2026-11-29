@@ -38,7 +38,7 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 
 ## Required verification before production
 
-- Run `npm run test:integration` with an isolated `NOVA_TEST_DATABASE_URL` (the current integration suite exercises the PostgreSQL fallback; S3/MinIO integration tests are still required).
+- Run `npm run test:integration` with an isolated `NOVA_TEST_DATABASE_URL` (the CI object-storage job also runs the full integration suite against a pinned S3-compatible Silo container; a production AWS/R2 bucket still needs a deployment smoke test).
 - Verify upload size boundary, malformed Base64, invalid MIME metadata, unlinked cleanup, duplicate IDs and ownership checks.
 - Test two or more real browser devices, including offline delivery and revoked-device access.
 - Inspect PostgreSQL storage growth, upload concurrency, request memory and retention behavior.
