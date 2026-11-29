@@ -7,6 +7,7 @@ import argon2 from 'argon2';
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -18,6 +19,19 @@ const db = new Pool({
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 10000
 });
+const s3Bucket = process.env.S3_BUCKET || '';
+const s3AccessKey = process.env.S3_ACCESS_KEY_ID || '';
+const s3SecretKey = process.env.S3_SECRET_ACCESS_KEY || '';
+const s3Configured = Boolean(s3Bucket && s3AccessKey && s3SecretKey);
+if ([s3Bucket, s3AccessKey, s3SecretKey].some(Boolean) && !s3Configured) {
+  throw new Error('S3_BUCKET, S3_ACCESS_KEY_ID ve S3_SECRET_ACCESS_KEY birlikte tanımlanmalıdır.');
+}
+const objectStore = s3Configured ? new S3Client({
+  region: process.env.S3_REGION || 'auto',
+  endpoint: process.env.S3_ENDPOINT || undefined,
+  forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true',
+  credentials: { accessKeyId: s3AccessKey, secretAccessKey: s3SecretKey }
+}) : null;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const sockets = new Map();
@@ -138,6 +152,8 @@ async function init() {
       byte_size INTEGER NOT NULL CHECK (byte_size > 0 AND byte_size <= 7340048),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE encrypted_attachments ALTER COLUMN ciphertext DROP NOT NULL;
+    ALTER TABLE encrypted_attachments ADD COLUMN IF NOT EXISTS storage_key TEXT;
     CREATE TABLE IF NOT EXISTS message_attachments (
       message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
       attachment_id UUID NOT NULL REFERENCES encrypted_attachments(id) ON DELETE CASCADE,
