@@ -686,6 +686,111 @@ export default function Home() {
     }
   };
 
+  const sendEncryptedFile = async (
+    uri: string,
+    name: string,
+    mimeType: string,
+    mediaType: 'image' | 'video' | 'document'
+  ) => {
+    const currentPeer = peerRef.current;
+    const current = meRef.current;
+    if (!currentPeer || !current) throw new Error('Önce bir bire bir sohbet açın.');
+    await sodium.ready;
+    await ensureDeviceMessageKey();
+
+    const localFile = new File(uri);
+    if (!localFile.exists || localFile.size <= 0) throw new Error('Dosya okunamadı.');
+    if (localFile.size > 7 * 1024 * 1024) throw new Error('Bu sürümde dosya en fazla 7 MB olabilir.');
+    const clearBytes = await localFile.bytes();
+    const attachmentId = createUuid();
+    const key = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+    const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+    const encrypted = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+      clearBytes, sodium.from_string(attachmentId), null, nonce, key
+    );
+    let uploadedId = '';
+    try {
+      const uploaded = await api('/api/media/encrypted', {
+        id: attachmentId,
+        ciphertext: sodium.to_base64(encrypted, sodium.base64_variants.ORIGINAL),
+        mimeType: mimeType || 'application/octet-stream'
+      });
+      uploadedId = uploaded.id;
+      const [recipientDevices, senderDevices] = await Promise.all([
+        api(`/api/users/${encodeURIComponent(currentPeer.username)}/devices`, undefined, 'GET'),
+        api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET')
+      ]);
+      const allDevices = [...(recipientDevices.devices || []), ...(senderDevices.devices || [])];
+      if (!allDevices.length || allDevices.some((device: any) => !device.publicKey)) {
+        throw new Error('Gönderenin veya alıcının etkin cihazlarından birinde mesaj anahtarı yok.');
+      }
+      const payload = {
+        v: 2, alg: 'xchacha20poly1305-ietf', type: mediaType, attachmentId,
+        key: b64(key), nonce: b64(nonce),
+        mimeType: mimeType || 'application/octet-stream', name: name || 'nova-file'
+      };
+      const plain = sodium.from_string(JSON.stringify(payload));
+      const recipientEnvelopes = recipientDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const senderEnvelopes = senderDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const sent = await api('/api/messages/device-envelopes', {
+        to: currentPeer.username, recipientEnvelopes, senderEnvelopes, attachmentIds: [attachmentId]
+      });
+      await saveMessage(currentPeer.username, {
+        id: sent.id, text: JSON.stringify(payload), mine: true, createdAt: sent.createdAt
+      });
+    } catch (error) {
+      if (uploadedId) {
+        try { await api(`/api/media/encrypted/${encodeURIComponent(uploadedId)}`, {}, 'DELETE'); } catch {}
+      }
+      throw error;
+    } finally {
+      sodium.memzero(key);
+    }
+  };
+
+  const pickMedia = async () => {
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) throw new Error('Medya kitaplığı izni verilmedi.');
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'], allowsEditing: false, quality: 1, videoMaxDuration: 30
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      const file = new File(asset.uri);
+      const mediaType = asset.type === 'video' ? 'video' : 'image';
+      if (mediaType === 'video' && asset.duration && asset.duration > 30000) {
+        throw new Error('Bu sürümde en fazla 30 saniyelik video gönderebilirsiniz.');
+      }
+      await sendEncryptedFile(asset.uri, asset.fileName || file.name, asset.mimeType || file.type || 'application/octet-stream', mediaType);
+    } catch (error: any) {
+      Alert.alert('Medya gönderilemedi', error?.message || 'Dosya seçimi başarısız.');
+    }
+  };
+
+  const pickDocument = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      await sendEncryptedFile(asset.uri, asset.name, asset.mimeType || 'application/octet-stream', 'document');
+    } catch (error: any) {
+      Alert.alert('Belge gönderilemedi', error?.message || 'Dosya seçimi başarısız.');
+    }
+  };
+
+  const pickAttachment = () => Alert.alert('Dosya ekle', 'Paylaşmak istediğiniz içeriği seçin.', [
+    { text: 'Fotoğraf / Video', onPress: () => { void pickMedia(); } },
+    { text: 'Belge', onPress: () => { void pickDocument(); } },
+    { text: 'İptal', style: 'cancel' }
+  ]);
+
   const logout = async () => {
     try {
       await api('/api/logout');
@@ -846,17 +951,20 @@ export default function Home() {
             style={s.chat}
             contentContainerStyle={{ paddingBottom: 12 }}
           >
-            {messages.map(item => (
-              <View
-                key={item.id}
-                style={[s.bubble, item.mine ? s.mine : s.theirs]}
-              >
-                <Text style={s.messageText}>{item.text}</Text>
-              </View>
-            ))}
+            {messages.map(item => {
+              const media = parseMediaPayload(item.text);
+              return (
+                <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}>
+                  {media ? <MediaBubble payload={media} token={token} /> : <Text style={s.messageText}>{item.text}</Text>}
+                </View>
+              );
+            })}
           </ScrollView>
 
           <View style={s.sendRow}>
+            <Pressable style={s.smallButton} onPress={pickAttachment}>
+              <Text style={s.buttonText}>＋</Text>
+            </Pressable>
             <TextInput
               style={[s.input, { flex: 1, marginBottom: 0 }]}
               placeholder="Mesaj yaz"
@@ -992,6 +1100,11 @@ const s = StyleSheet.create({
   },
   mine: { alignSelf: 'flex-end', backgroundColor: '#dce2ff' },
   theirs: { alignSelf: 'flex-start', backgroundColor: '#fff' },
+  mediaHint: { color: '#687086', padding: 10, fontSize: 12 },
+  mediaError: { color: '#a12c2c', padding: 10, fontSize: 12 },
+  mediaImage: { width: 240, height: 240, borderRadius: 10, backgroundColor: '#e9edf5' },
+  mediaOpen: { padding: 12, borderRadius: 9, backgroundColor: '#e5eafa' },
+  mediaOpenText: { color: '#5268ee', fontWeight: '700' },
   messageText: { color: '#202438', fontSize: 15 },
   sendRow: {
     flexDirection: 'row',
