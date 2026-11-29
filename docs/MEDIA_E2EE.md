@@ -30,7 +30,7 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 - XChaCha20-Poly1305 authenticates the encrypted file and its attachment identifier. Web clients retain a read-only compatibility branch for earlier AES-GCM media payloads. The message envelope protects the file key and metadata.
 - The current implementation buffers each file in client memory and sends one encrypted object; it is not a streaming/resumable upload protocol.
 - PostgreSQL stores media bytes directly. A dedicated object-storage backend, quotas, retention policy, abuse controls and lifecycle cleanup still need production design.
-- Web and Expo clients now use the same v2 XChaCha20-Poly1305 media envelope. Earlier AES-GCM v1 media remains readable in the web client only. Group media is not migrated. The legacy media path remains for older clients and must be retired only after mobile and group migration.
+- Web and Expo direct-message clients use the same v2 XChaCha20-Poly1305 media envelope. Earlier AES-GCM v1 media remains readable in the web client only. Web group media is now carried inside per-device group message envelopes; Expo native group media UI/crypto remains outstanding. The legacy media path remains for older clients and must be retired only after all clients migrate.
 - This architecture still uses sealed-box envelopes and does not provide Double Ratchet, forward secrecy, post-compromise security, or Signal Protocol equivalence.
 - Web cryptographic operations remain exposed to a compromised same-origin JavaScript context (for example, XSS). Native device storage uses SecureStore, but device compromise can still expose keys to an attacker with sufficient local privileges.
 
@@ -41,6 +41,6 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 - Test two or more real browser devices, including offline delivery and revoked-device access.
 - Inspect PostgreSQL storage growth, upload concurrency, request memory and retention behavior.
 - Test the same file-key envelope contract in Expo on physical iOS and Android devices before advertising cross-platform encrypted media.
-- Migrate group media and retire legacy media only with a versioned compatibility policy.
+- Implement Expo native group media and retire legacy media only with a versioned compatibility policy.
 - Perform an independent security review before a production security claim.
 
