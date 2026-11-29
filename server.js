@@ -297,7 +297,7 @@ app.post('/api/devices/pairing/:id/complete',asyncRoute(async(req,res)=>{
   await client.query('UPDATE devices SET pairing_token_hash=NULL,pairing_expires_at=NULL,pairing_envelope=NULL WHERE id=$1',[d.id]);
   await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)',[hash(sessionToken),d.user_id,d.id]);
   await client.query('COMMIT');
-  res.json({token:sessionToken,user:{id:d.user_id,publicKey:d.public_key},envelope:d.pairing_envelope,deviceId:d.id});
+  res.json({token:sessionToken,user:{id:d.user_id,username:d.username,publicKey:d.public_key},envelope:d.pairing_envelope,deviceId:d.id});
  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }));
 app.get('/api/devices',auth,asyncRoute(async(req,res)=>{
