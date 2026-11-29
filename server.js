@@ -418,6 +418,7 @@ app.get('/api/conversations/:username/messages', auth, asyncRoute(async (req, re
   if (!peer.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
   const q = await db.query(
     `SELECT m.id, CASE WHEN env.ciphertext IS NOT NULL THEN env.ciphertext ELSE CASE WHEN m.sender_id=$1 THEN m.sender_ciphertext ELSE m.ciphertext END END AS ciphertext,
+            (env.ciphertext IS NOT NULL) AS "deviceEnvelope",
             CASE WHEN m.sender_id=$1 THEN true ELSE false END AS mine,
             CASE WHEN m.sender_id=$1 THEN $2 ELSE $3 END AS "from",
             m.created_at AS "createdAt", m.delivered_at AS "deliveredAt", m.read_at AS "readAt"
