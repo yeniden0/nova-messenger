@@ -72,9 +72,9 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     return { status: response.status, body: parsed };
   }
 
-  const sender = await register('media_sender');
-  const recipient = await register('media_recipient');
-  const outsider = await register('media_outsider');
+  const sender = await register('ms');
+  const recipient = await register('mr');
+  const outsider = await register('mo');
 
   await sodium.ready;
   const clearFixture = randomBytes(4096);
