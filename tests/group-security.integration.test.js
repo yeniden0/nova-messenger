@@ -92,6 +92,14 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   });
   assert.equal(validSend.status, 201, 'current member with one envelope per member may send');
 
+  const bobRead = await api(`/api/groups/${groupId}/read`, bob.token, 'POST', {});
+  assert.equal(bobRead.status, 200, 'group member can mark received group messages as read');
+  assert.equal(bobRead.body.readCount, 1, 'read receipt updates the sender message envelope');
+
+  const repeatedRead = await api(`/api/groups/${groupId}/read`, bob.token, 'POST', {});
+  assert.equal(repeatedRead.status, 200);
+  assert.equal(repeatedRead.body.readCount, 0, 'repeated read does not emit duplicate receipts');
+
   const lastAdminDemotion = await api(
     `/api/groups/${groupId}/members/${alice.username}`, alice.token, 'PATCH', { role: 'member' }
   );
