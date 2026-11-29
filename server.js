@@ -1065,7 +1065,7 @@ app.post('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
 app.get('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
   if(!req.deviceId)return res.status(400).json({error:'Bu oturum bir cihaza bağlı değil.'});
   const q=await db.query(`SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",
-      gm.key_epoch AS "keyEpoch",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
+      gm.key_epoch AS "keyEpoch",e.ciphertext,TRUE AS "deviceEnvelope",e.delivered_at AS "deliveredAt",e.read_at AS "readAt"
     FROM group_members mine JOIN group_messages gm ON gm.group_id=mine.group_id
     JOIN group_device_message_envelopes e ON e.message_id=gm.id AND e.device_id=$3 AND e.recipient_user_id=$2
     JOIN users u ON u.id=gm.sender_id
