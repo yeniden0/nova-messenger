@@ -150,7 +150,7 @@ const bubble=(text,mine,at,message={})=>{const d=document.createElement('div');d
   let clear;
   if(payload.v===2){
    const mediaKey=unb64(payload.key);
-   try{clear=sodium.crypto_aead_xchacha20poly1305_ietf_decrypt('uint8array',cipher,sodium.from_string(payload.attachmentId),null,unb64(payload.nonce),mediaKey)}
+   try{clear=sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null,cipher,sodium.from_string(payload.attachmentId),unb64(payload.nonce),mediaKey)}
    finally{sodium.memzero(mediaKey)}
   }else{
    const key=await crypto.subtle.importKey('raw',unb64(payload.key),{name:'AES-GCM'},false,['decrypt']);
