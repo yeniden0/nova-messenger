@@ -251,6 +251,9 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     envelopes: deviceEnvelopes()
   });
   assert.equal(initialRotation.status, 200, 'admin can distribute a first key envelope to every active device');
+  const initialStateAfterRotation = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(initialStateAfterRotation.body.rotationRequired, false);
+  assert.equal(typeof initialStateAfterRotation.body.ciphertext, 'string', 'current device receives its own group key envelope');
 
   const duplicate = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', {
     envelopes: [...deviceEnvelopes(), deviceEnvelopes()[0]]
@@ -261,6 +264,9 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     envelopes: deviceEnvelopes()
   });
   assert.equal(validSend.status, 201, 'member sends one sealed group message envelope per active device');
+  const bobDeviceHistory = await api(`/api/groups/${groupId}/device-messages`, bob.token);
+  assert.equal(bobDeviceHistory.status, 200);
+  assert.equal(bobDeviceHistory.body.messages.some(message => message.id === validSend.body.id && message.deviceEnvelope), true, 'recipient device history returns its own encrypted group envelope');
 
   const bobRead = await api(`/api/groups/${groupId}/device-read`, bob.token, 'POST', {});
   assert.equal(bobRead.status, 200, 'member can mark its own device group messages as read');
@@ -298,6 +304,8 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     envelopes: deviceEnvelopes()
   });
   assert.equal(rotatedAfterAdd.status, 200, 'admin rotates group key for all devices after adding a member');
+  const outsiderHistoryAfterJoin = await api(`/api/groups/${groupId}/device-messages`, outsider.token);
+  assert.equal(outsiderHistoryAfterJoin.body.messages.length, 0, 'new member device does not receive messages from before joining');
 
   const newcomerOldKey = await api(`/api/groups/${groupId}/device-keys/1`, outsider.token);
   assert.equal(newcomerOldKey.status, 404, 'new member device cannot retrieve historical group epoch keys');
