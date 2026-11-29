@@ -853,7 +853,13 @@ export default function Home() {
       const current = meRef.current;
       const text = draft.trim();
 
-      if (!currentPeer || !current || !text) return;
+      if (!current || !text) return;
+      if (activeGroupRef.current) {
+        await sendGroupText(text);
+        setDraft('');
+        return;
+      }
+      if (!currentPeer) return;
 
       await ensureDeviceMessageKey();
       const [recipientDevices, senderDevices] = await Promise.all([
