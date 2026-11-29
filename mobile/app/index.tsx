@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { File, Paths } from 'expo-file-system';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import sodium from 'libsodium-wrappers-sumo';
 
@@ -44,6 +45,21 @@ const isLegacyMediaPayload = (text: string) => {
     return false;
   }
 };
+
+function AudioBubble({ uri, name }: { uri: string; name?: string }) {
+  const player = useAudioPlayer(uri);
+  return (
+    <View style={s.audioBubble}>
+      <Pressable style={s.audioControl} onPress={() => player.play()}>
+        <Text style={s.audioControlText}>▶ Dinle</Text>
+      </Pressable>
+      <Pressable style={s.audioControl} onPress={() => player.pause()}>
+        <Text style={s.audioControlText}>Ⅱ Durdur</Text>
+      </Pressable>
+      <Text style={s.audioName}>{name || 'Sesli mesaj'}</Text>
+    </View>
+  );
+}
 
 function MediaBubble({ payload, token }: { payload: any; token: string }) {
   const [uri, setUri] = useState('');
@@ -100,6 +116,7 @@ function MediaBubble({ payload, token }: { payload: any; token: string }) {
   if (payload.type === 'image' && uri) {
     return <Image source={{ uri }} style={s.mediaImage} resizeMode="contain" />;
   }
+  if (payload.type === 'audio' && uri) return <AudioBubble uri={uri} name={payload.name} />;
   return (
     <Pressable
       style={s.mediaOpen}
@@ -133,6 +150,8 @@ export default function Home() {
   const [activeGroup, setActiveGroup] = useState<ActiveGroup|null>(null);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(audioRecorder);
 
   const wsRef = useRef<WebSocket|null>(null);
   const tokenRef = useRef('');
@@ -899,6 +918,35 @@ export default function Home() {
     }
   }, [me, pendingDeepLink]);
 
+  const toggleVoiceRecording = async () => {
+    try {
+      if (recorderState.isRecording) {
+        const duration = recorderState.durationMillis || 0;
+        await audioRecorder.stop();
+        const uri = audioRecorder.uri;
+        if (!uri) throw new Error('Ses kaydı dosyası oluşturulamadı.');
+        if (duration > 120_000) throw new Error('Sesli mesaj en fazla 2 dakika olabilir.');
+        const recording = new File(uri);
+        const bytes = await recording.bytes();
+        await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false });
+        await sendEncryptedFile({
+          uri,
+          name: 'nova-voice-' + Date.now() + '.m4a',
+          mimeType: 'audio/mp4',
+          bytes
+        }, 'audio');
+      } else {
+        const permission = await AudioModule.requestRecordingPermissionsAsync();
+        if (!permission.granted) throw new Error('Sesli mesaj için mikrofon izni gerekli.');
+        await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
+        await audioRecorder.prepareToRecordAsync();
+        audioRecorder.record();
+      }
+    } catch (error: any) {
+      Alert.alert('Sesli mesaj', error?.message || 'Ses kaydı başarısız.');
+    }
+  };
+
   const send = async () => {
     try {
       const currentPeer = peerRef.current;
@@ -978,7 +1026,7 @@ export default function Home() {
     uri: string,
     name: string,
     mimeType: string,
-    mediaType: 'image' | 'video' | 'document'
+    mediaType: 'image' | 'video' | 'document' | 'audio'
   ) => {
     const currentPeer = peerRef.current;
     const currentGroup = activeGroupRef.current;
@@ -1346,6 +1394,9 @@ export default function Home() {
             <Pressable style={s.smallButton} onPress={pickAttachment}>
               <Text style={s.buttonText}>＋</Text>
             </Pressable>
+            <Pressable style={s.smallButton} onPress={() => { void toggleVoiceRecording(); }}>
+              <Text style={s.buttonText}>{recorderState.isRecording ? '■' : '🎙️'}</Text>
+            </Pressable>
             <TextInput
               style={[s.input, { flex: 1, marginBottom: 0 }]}
               placeholder="Gruba mesaj yaz"
@@ -1383,6 +1434,9 @@ export default function Home() {
           <View style={s.sendRow}>
             <Pressable style={s.smallButton} onPress={pickAttachment}>
               <Text style={s.buttonText}>＋</Text>
+            </Pressable>
+            <Pressable style={s.smallButton} onPress={() => { void toggleVoiceRecording(); }}>
+              <Text style={s.buttonText}>{recorderState.isRecording ? '■' : '🎙️'}</Text>
             </Pressable>
             <TextInput
               style={[s.input, { flex: 1, marginBottom: 0 }]}
@@ -1545,6 +1599,11 @@ const s = StyleSheet.create({
   mediaImage: { width: 240, height: 240, borderRadius: 10, backgroundColor: '#e9edf5' },
   mediaOpen: { padding: 12, borderRadius: 9, backgroundColor: '#e5eafa' },
   mediaOpenText: { color: '#5268ee', fontWeight: '700' },
+  audioBubble: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 180, flexWrap: 'wrap' },
+  audioControl: { backgroundColor: '#e8f4f1', borderRadius: 9, paddingHorizontal: 10, paddingVertical: 7 },
+  audioControlText: { color: '#087e72', fontWeight: '800', fontSize: 12 },
+  audioName: { color: '#596275', fontSize: 11, maxWidth: 180 },
+
   messageText: { color: '#202438', fontSize: 15 },
   sendRow: {
     flexDirection: 'row',
