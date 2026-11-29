@@ -669,6 +669,14 @@ app.get('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
     JOIN messages m ON m.id=ma.message_id
     JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2 AND env.recipient_user_id=$3
     WHERE a.id=$1 AND (m.sender_id=$3 OR m.recipient_id=$3)
+    UNION ALL
+    SELECT a.ciphertext,a.mime_type AS "mimeType",a.byte_size AS "byteSize"
+    FROM encrypted_attachments a
+    JOIN group_message_attachments gma ON gma.attachment_id=a.id
+    JOIN group_messages gm ON gm.id=gma.message_id
+    JOIN group_device_message_envelopes env ON env.message_id=gm.id AND env.device_id=$2 AND env.recipient_id=$3
+    JOIN group_members membership ON membership.group_id=gm.group_id AND membership.user_id=$3
+    WHERE a.id=$1
     LIMIT 1
   `, [attachmentId, req.deviceId, req.user.id]);
   if (!q.rowCount) return res.status(404).json({ error: 'Şifreli medya bulunamadı veya bu cihazın erişim izni yok.' });
