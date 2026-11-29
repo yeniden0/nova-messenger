@@ -183,7 +183,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.notEqual(invalidBase64.status, 201, 'malformed ciphertext is rejected');
   const recoveredDeviceId = randomUUID();
   const recoveryPassword = randomBytes(32).toString('base64url');
-  const recovered = await api('/api/recover', '', 'POST', {
+  const recoveredSession = await api('/api/recover', '', 'POST', {
     username: outsider.username,
     recoveryKey: outsider.recoveryKey,
     newPassword: recoveryPassword,
