@@ -99,6 +99,11 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     attachmentIds: [uploaded.body.id]
   });
   assert.equal(sent.status, 201, 'attachment reference and all device envelopes commit together');
+  const legacyDowngrade = await api('/api/messages', sender.token, 'POST', {
+    to: recipient.username,
+    ciphertext: randomBytes(64).toString('base64')
+  });
+  assert.equal(legacyDowngrade.status, 426, 'legacy direct-message endpoint cannot downgrade enrolled accounts');
 
   const recipientDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, recipient.token);
   assert.equal(recipientDownload.status, 200, 'recipient device with a message envelope can download ciphertext');
