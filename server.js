@@ -128,6 +128,21 @@ async function init() {
       PRIMARY KEY(message_id,device_id)
     );
     CREATE INDEX IF NOT EXISTS message_device_envelopes_device_idx ON message_device_envelopes(device_id,created_at);
+    CREATE TABLE IF NOT EXISTS encrypted_attachments (
+      id UUID PRIMARY KEY,
+      uploader_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext BYTEA NOT NULL,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL CHECK (byte_size > 0 AND byte_size <= 7340048),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS message_attachments (
+      message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      attachment_id UUID NOT NULL REFERENCES encrypted_attachments(id) ON DELETE CASCADE,
+      PRIMARY KEY(message_id,attachment_id)
+    );
+    CREATE INDEX IF NOT EXISTS message_attachments_attachment_idx ON message_attachments(attachment_id);
+
     ALTER TABLE message_device_envelopes ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
 
     CREATE TABLE IF NOT EXISTS chat_groups (
@@ -457,7 +472,8 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
   const data = z.object({
     to: usernameSchema,
     recipientEnvelopes: z.array(envelopeSchema).min(1).max(50),
-    senderEnvelopes: z.array(envelopeSchema).min(1).max(50)
+    senderEnvelopes: z.array(envelopeSchema).min(1).max(50),
+    attachmentIds: z.array(z.string().uuid()).max(5).default([])
   }).parse(req.body);
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
@@ -489,6 +505,20 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Etkin cihaz anahtarları değişti veya zarf listesi eksik. Cihaz listesini yenileyip tekrar deneyin.' });
     }
+    if (new Set(data.attachmentIds).size !== data.attachmentIds.length) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Aynı medya eki birden fazla kez gönderilemez.' });
+    }
+    if (data.attachmentIds.length) {
+      const owned = await client.query(
+        'SELECT id FROM encrypted_attachments WHERE id=ANY($1::uuid[]) AND uploader_id=$2 FOR SHARE',
+        [data.attachmentIds, req.user.id]
+      );
+      if (owned.rowCount !== data.attachmentIds.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Medya eki bulunamadı veya bu cihazın hesabına ait değil.' });
+      }
+    }
     const id = randomUUID();
     const saved = await client.query(
       "INSERT INTO messages(id,sender_id,recipient_id,ciphertext,sender_ciphertext) VALUES($1,$2,$3,'NOVA_DEVICE_ENVELOPES_V1',NULL) RETURNING created_at",
@@ -504,20 +534,68 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
         [id,envelope.deviceId,envelope.userId,envelope.ciphertext]
       );
     }
+    for (const attachmentId of data.attachmentIds) {
+      await client.query('INSERT INTO message_attachments(message_id,attachment_id) VALUES($1,$2)', [id, attachmentId]);
+    }
     await client.query('COMMIT');
     for (const envelope of allEnvelopes) {
       const targetUserId = envelope.userId;
       const target = sockets.get(targetUserId)?.get(envelope.deviceId);
       if (target?.readyState === WebSocket.OPEN) {
-        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,ciphertext:envelope.ciphertext,deviceEnvelope:true,mine:targetUserId===req.user.id,createdAt:saved.rows[0].created_at})); } catch {}
+        try { target.send(JSON.stringify({type:'message',id,from:req.user.username,ciphertext:envelope.ciphertext,deviceEnvelope:true,mine:targetUserId===req.user.id,attachmentIds:data.attachmentIds,createdAt:saved.rows[0].created_at})); } catch {}
       }
     }
-    res.status(201).json({ id, createdAt: saved.rows[0].created_at, deviceEnvelope: true });
+    res.status(201).json({ id, createdAt: saved.rows[0].created_at, deviceEnvelope: true, attachmentIds: data.attachmentIds });
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
   } finally { client.release(); }
 }));
+// Encrypted media is uploaded once as opaque bytes. Its decryption key belongs inside device envelopes only.
+app.post('/api/media/encrypted', auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const data = z.object({
+    ciphertext: z.string().min(24).max(9800000),
+    mimeType: z.string().trim().min(3).max(120)
+  }).parse(req.body);
+  if (!data.mimeType.includes('/') || !/^[a-zA-Z0-9.+\/-]+$/.test(data.mimeType) ||
+      !/^(image|video|application|audio)\//i.test(data.mimeType)) {
+    return res.status(400).json({ error: 'Desteklenmeyen medya türü.' });
+  }
+  const encryptedBytes = Buffer.from(data.ciphertext, 'base64');
+  const maxEncryptedBytes = 7 * 1024 * 1024 + 16;
+  if (!encryptedBytes.length || encryptedBytes.length > maxEncryptedBytes ||
+      encryptedBytes.toString('base64') !== data.ciphertext) {
+    return res.status(413).json({ error: 'Şifreli dosya boyutu veya Base64 biçimi geçersiz.' });
+  }
+  const id = randomUUID();
+  await db.query(
+    'INSERT INTO encrypted_attachments(id,uploader_id,ciphertext,mime_type,byte_size) VALUES($1,$2,$3,$4,$5)',
+    [id, req.user.id, encryptedBytes, data.mimeType, encryptedBytes.length]
+  );
+  res.status(201).json({ id, byteSize: encryptedBytes.length });
+}));
+
+app.get('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const attachmentId = z.string().uuid().parse(req.params.id);
+  const q = await db.query(`
+    SELECT a.ciphertext,a.mime_type AS "mimeType",a.byte_size AS "byteSize"
+    FROM encrypted_attachments a
+    JOIN message_attachments ma ON ma.attachment_id=a.id
+    JOIN messages m ON m.id=ma.message_id
+    JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$2
+    WHERE a.id=$1 AND (m.sender_id=$3 OR m.recipient_id=$3)
+    LIMIT 1
+  `, [attachmentId, req.deviceId, req.user.id]);
+  if (!q.rowCount) return res.status(404).json({ error: 'Şifreli medya bulunamadı veya bu cihazın erişim izni yok.' });
+  res.json({
+    ciphertext: q.rows[0].ciphertext.toString('base64'),
+    mimeType: q.rows[0].mimeType,
+    byteSize: q.rows[0].byteSize
+  });
+}));
+
 app.post('/api/messages', auth, asyncRoute(async (req, res) => {
   const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(13000000), senderCiphertext: z.string().min(20).max(13000000).optional() }).parse(req.body);
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
