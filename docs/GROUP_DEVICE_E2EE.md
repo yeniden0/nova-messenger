@@ -1,6 +1,6 @@
 # NOVA group device encryption
 
-Status: implemented in the `feature/group-device-e2ee` branch for the web client and server. Native group UI and physical-device tests are not complete.
+Status: implemented in the `feature/group-device-e2ee` branch for web and Expo clients plus server. Native physical-device tests are not complete.
 
 ## Protocol
 
@@ -34,7 +34,7 @@ Status: implemented in the `feature/group-device-e2ee` branch for the web client
 ## Remaining limits
 
 - This is sealed-box group key distribution, not Signal Sender Keys or a Double Ratchet group protocol.
-- Web group media uses the device-encrypted group message path and the opaque encrypted attachment store. Expo native group media UI/crypto is not implemented.
+- Web and Expo group media use the device-encrypted group message path and the opaque encrypted attachment store.
 - Expo native group UI and native group crypto are not implemented.
 - A compromised web origin can still invoke browser-held keys.
 - Device key verification, identity transparency, forward secrecy and post-compromise security are not provided.
