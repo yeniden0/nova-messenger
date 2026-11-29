@@ -42,13 +42,14 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     const username = `${label}_${suffix}`;
     const password = `Strong-Test-Password-${randomUUID()}!`;
     const deviceId = randomUUID();
+    const recoveryKey = randomBytes(32).toString('base64');
     const response = await fetch(`${base}/api/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         username, password, publicKey: randomBytes(48).toString('base64'),
         deviceId, deviceName: 'Media test device',
-        recoveryKey: randomBytes(32).toString('base64'),
+        recoveryKey,
         recoveryVault: randomBytes(48).toString('base64'),
         passwordVault: randomBytes(48).toString('base64')
       })
@@ -60,7 +61,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     const key = randomBytes(32).toString('base64url');
     const enrolled = await api('/api/devices/me/message-key', token, 'PUT', { publicKey: key });
     assert.equal(enrolled.status, 200);
-    return { username, token, deviceId, password };
+    return { username, token, deviceId, password, recoveryKey };
   }
   async function api(path, token, method = 'GET', body) {
     const response = await fetch(`${base}${path}`, {
@@ -164,6 +165,22 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     mimeType: 'image/png'
   });
   assert.notEqual(invalidBase64.status, 201, 'malformed ciphertext is rejected');
+  const recoveredDeviceId = randomUUID();
+  const recoveryPassword = randomBytes(32).toString('base64url');
+  const recovered = await api('/api/recover', '', 'POST', {
+    username: outsider.username,
+    recoveryKey: outsider.recoveryKey,
+    newPassword: recoveryPassword,
+    passwordVault: randomBytes(64).toString('base64'),
+    deviceId: recoveredDeviceId,
+    deviceName: 'Recovery test device'
+  });
+  assert.equal(recovered.status, 200, 'recovery creates a new device-bound session');
+  const recoveredKey = await api('/api/devices/me/message-key', recovered.body.token, 'PUT', {
+    publicKey: randomBytes(32).toString('base64url')
+  });
+  assert.equal(recoveredKey.status, 200, 'recovered session can register a device message key');
+
   const invalidMime = await api('/api/media/encrypted', sender.token, 'POST', {
     id: randomUUID(),
     ciphertext: Buffer.concat([randomBytes(32), randomBytes(16)]).toString('base64'),
