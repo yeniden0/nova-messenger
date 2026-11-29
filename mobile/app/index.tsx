@@ -742,7 +742,7 @@ export default function Home() {
     try {
       const name = groupNameDraft.trim();
       if (name.length < 2) throw new Error('Grup adı en az 2 karakter olmalı.');
-      const members = groupMembersDraft.split(/[\\s,;]+/).map(value => value.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+      const members = groupMembersDraft.split(/[\s,;]+/).map(value => value.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
       const result = await api('/api/groups', { name, members });
       setGroupNameDraft('');
       setGroupMembersDraft('');
