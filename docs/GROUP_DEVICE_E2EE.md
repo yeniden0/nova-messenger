@@ -8,6 +8,7 @@ Status: implemented in the `feature/group-device-e2ee` branch for the web client
 - The admin client generates a fresh 256-bit group key and seals it independently to each active device's `message_public_key`.
 - The server verifies exact active-device coverage, rejects missing device keys, and stores opaque envelopes in `group_device_key_envelopes`.
 - Group messages are encrypted locally with the group epoch key using libsodium secretbox, then the payload is sealed separately to every active device.
+- Group media files are encrypted locally with XChaCha20-Poly1305; the media key, nonce and attachment ID are carried inside the encrypted group payload. Attachment links are committed atomically with the group message.
 - The server stores each envelope in `group_device_message_envelopes` and sends WebSocket packets to the exact device socket.
 - History returns only the envelope for the authenticated device.
 - Group read receipts remain user-level: when one of a user's devices reads the group, the user's device receipt rows are marked read.
@@ -27,13 +28,13 @@ Status: implemented in the `feature/group-device-e2ee` branch for the web client
 - `POST /api/groups/:id/device-keys`: admin distributes the next epoch to every active device.
 - `GET /api/groups/:id/device-keys/current`: returns the current device's key envelope and whether rotation is required.
 - `GET /api/groups/:id/device-keys/:epoch`: returns the current device's envelope, or a legacy user envelope for pre-migration epochs.
-- `POST /api/groups/:id/device-messages`: inserts a group message with exactly one envelope for every active device.
+- `POST /api/groups/:id/device-messages`: inserts a group message with exactly one envelope for every active device and optional `attachmentIds[]`.
 - `GET /api/groups/:id/device-messages`: returns current-device envelopes plus compatible legacy history.
 
 ## Remaining limits
 
 - This is sealed-box group key distribution, not Signal Sender Keys or a Double Ratchet group protocol.
-- Group media has not yet moved to device-specific envelopes.
+- Web group media uses the device-encrypted group message path and the opaque encrypted attachment store. Expo native group media UI/crypto is not implemented.
 - Expo native group UI and native group crypto are not implemented.
 - A compromised web origin can still invoke browser-held keys.
 - Device key verification, identity transparency, forward secrecy and post-compromise security are not provided.
