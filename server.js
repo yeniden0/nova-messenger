@@ -424,7 +424,8 @@ app.get('/api/conversations/:username/messages', auth, asyncRoute(async (req, re
             m.created_at AS "createdAt", m.delivered_at AS "deliveredAt", m.read_at AS "readAt"
      FROM messages m
      LEFT JOIN message_device_envelopes env ON env.message_id=m.id AND env.device_id=$5
-     WHERE (m.sender_id=$1 AND m.recipient_id=$4) OR (m.sender_id=$4 AND m.recipient_id=$1)
+     WHERE ((m.sender_id=$1 AND m.recipient_id=$4) OR (m.sender_id=$4 AND m.recipient_id=$1))
+       AND (m.ciphertext<>'NOVA_DEVICE_ENVELOPES_V1' OR env.ciphertext IS NOT NULL)
      ORDER BY m.created_at DESC LIMIT 200`,
     [req.user.id, req.user.username, username, peer.rows[0].id, req.deviceId]
   );
@@ -463,7 +464,7 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
       ORDER BY id FOR SHARE
     `, [req.user.id]);
     const recipientDevices = await client.query(`
-      SELECT id FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NULL AND message_public_key IS NOT NULL
+      SELECT id,message_public_key FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NULL
       ORDER BY id FOR SHARE
     `, [recipient.rows[0].id]);
     const uniqueIds = list => new Set(list.map(x => x.deviceId));
