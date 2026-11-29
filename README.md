@@ -140,3 +140,8 @@ Cihaz eşleştirme için tek kullanımlık, 10 dakika geçerli bir onay akışı
 API: `POST /api/devices/pairing`, `GET /api/devices/pairing/pending`, `POST /api/devices/pairing/:id/approve`, `POST /api/devices/pairing/:id/complete`.
 
 Web istemcisinde QR kod üretme/tarama (tarayıcı desteklemiyorsa manuel kod), yeni cihazda geçici cihaz anahtarı oluşturma ve mevcut cihazdan hesap özel anahtarını sealed-box zarfıyla aktarma akışı bağlanmıştır. Bu akışın gerçek iki fiziksel cihaz üzerinde testi ayrıca yapılmalıdır. Eşleştirme, hesap özel anahtarını cihaza aktarır; dolayısıyla tek başına cihaz bazlı anahtar izolasyonu sağlamaz.
+
+
+### Cihaz başına kriptografik kimlik — geçiş tasarımı
+
+Cihaz başına bağımsız mesaj anahtarına geçiş için henüz uygulanmamış, geriye uyumlu tasarım ve test/rollout planı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md). Bu belge mevcut eşleştirme anahtarını mesaj anahtarı olarak yeniden kullanmayı özellikle yasaklar; yeni protokol üretime alınmış değildir.
