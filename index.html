@@ -96,7 +96,7 @@ body:has(#app.chat-open){height:var(--nova-visible-height,100dvh);min-height:0;o
 <script type="module">
 import sodium from "https://cdn.jsdelivr.net/npm/libsodium-wrappers@0.7.15/+esm";
 (()=>{'use strict';
-const $=id=>document.getElementById(id);let token='',me=null,privateKey=null,peer=null,activeGroupId=null,activeGroupMembers=[],ws=null,syncTimer=null,typingTimer=null,lastTypingSent=0;
+const $=id=>document.getElementById(id);let token='',me=null,privateKey=null,peer=null,activeGroupId=null,activeGroupMembers=[],activeGroupKey=null,activeGroupKeyEpoch=0,groupKeyCache=new Map(),ws=null,syncTimer=null,typingTimer=null,lastTypingSent=0;
 const b64=b=>sodium.to_base64(b,sodium.base64_variants.URLSAFE_NO_PADDING),unb64=s=>sodium.from_base64(s,sodium.base64_variants.URLSAFE_NO_PADDING);
 const showMsg=(t,bad=false)=>{const el=$('app').classList.contains('hidden')?$('msg'):$('appMsg');el.textContent=t;el.classList.remove('hidden','bad');if(bad)el.classList.add('bad')};
 const api=async(path,body,method='POST',auth=true)=>{const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json',...(auth&&token?{Authorization:'Bearer '+token}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Sunucu isteği başarısız ('+r.status+')');return d};
@@ -190,6 +190,31 @@ $('backChat').onclick=()=>{$('app').classList.remove('chat-open');if(callPeer)vo
  for(const g of groups){const row=document.createElement('div');row.className='conv';const av=document.createElement('div');av.className='conv-avatar';av.textContent='👥';const main=document.createElement('div');main.className='conv-main';const b=document.createElement('b');b.textContent=g.name;const span=document.createElement('span');span.textContent=g.memberCount+' üye';main.append(b,span);row.append(av,main);row.onclick=()=>void openGroup(g.id);root.append(row)}
  }catch(e){console.warn('Group list',e)}
 }
+async function getGroupEpochKey(groupId,epoch){
+ const cacheKey=groupId+':'+epoch;if(groupKeyCache.has(cacheKey))return groupKeyCache.get(cacheKey);
+ const wrapped=await api('/groups/'+encodeURIComponent(groupId)+'/keys/'+epoch,undefined,'GET');
+ const raw=sodium.crypto_box_seal_open(unb64(wrapped.ciphertext),unb64(me.publicKey),privateKey);
+ if(!raw||raw.length!==sodium.crypto_secretbox_KEYBYTES)throw Error('Grup anahtarı açılamadı.');
+ groupKeyCache.set(cacheKey,raw);return raw;
+}
+async function rotateGroupKey(groupId,members,currentEpoch){
+ const key=sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
+ const envelopes=members.map(member=>({username:member.username,ciphertext:b64(sodium.crypto_box_seal(key,unb64(member.publicKey)))}));
+ const epoch=currentEpoch+1;
+ await api('/groups/'+encodeURIComponent(groupId)+'/keys',{epoch,envelopes});
+ groupKeyCache.set(groupId+':'+epoch,key);return {key,epoch};
+}
+async function decryptGroupEnvelope(groupId,message){
+ const wrapped=sodium.crypto_box_seal_open(unb64(message.ciphertext),unb64(me.publicKey),privateKey);
+ if(!wrapped)throw Error('Grup mesaj zarfı açılamadı.');
+ if(!message.keyEpoch)return sodium.to_string(wrapped);
+ const payload=JSON.parse(sodium.to_string(wrapped));
+ if(payload.v!==2||payload.epoch!==message.keyEpoch)throw Error('Grup mesajının anahtar dönemi eşleşmiyor.');
+ const key=await getGroupEpochKey(groupId,message.keyEpoch);
+ const clear=sodium.crypto_secretbox_open_easy(unb64(payload.ciphertext),unb64(payload.nonce),key);
+ if(!clear)throw Error('Grup mesajı çözülemedi.');
+ return sodium.to_string(clear);
+}
 async function createGroup(){
  const name=prompt('Grup adı (2–60 karakter):');if(!name)return;
  const raw=prompt('Üye kullanıcı adlarını virgülle ayırarak yazın:');if(raw===null)return;
@@ -197,17 +222,31 @@ async function createGroup(){
  try{const created=await api('/groups',{name,members});await refreshGroups();await openGroup(created.id);showMsg('Grup oluşturuldu.')}catch(e){showMsg('Grup oluşturulamadı: '+e.message,true)}
 }
 async function openGroup(id){
- try{const detail=await api('/groups/'+encodeURIComponent(id),undefined,'GET');activeGroupId=id;activeGroupMembers=detail.members||[];peer=null;
- $('app').classList.add('chat-open');$('chatTitle').textContent=detail.group.name;$('chatSub').textContent='Grup · '+activeGroupMembers.length+' üye';$('empty').classList.add('hidden');$('chatlog').classList.remove('hidden');$('composer').classList.remove('hidden');
- const remote=(await api('/groups/'+encodeURIComponent(id)+'/messages',undefined,'GET')).messages||[];const key='group_'+id;let local=readLocal(key);
- for(const m of remote){try{const clear=sodium.crypto_box_seal_open(unb64(m.ciphertext),unb64(me.publicKey),privateKey);if(clear&&!local.some(x=>x.id===m.id))local.push({id:m.id,text:sodium.to_string(clear),mine:m.sender===me.username,createdAt:m.createdAt,sender:m.sender,readAt:m.readAt,deliveredAt:m.deliveredAt})}catch(e){console.warn('Group decrypt',e)}}
- writeLocalHistory(key,local.slice(-500));await api('/groups/'+encodeURIComponent(id)+'/read',{},'POST');render();
+ try{
+  const detail=await api('/groups/'+encodeURIComponent(id),undefined,'GET');
+  activeGroupId=id;activeGroupMembers=detail.members||[];activeGroupKey=null;peer=null;
+  $('app').classList.add('chat-open');$('chatTitle').textContent=detail.group.name;$('chatSub').textContent='Grup · '+activeGroupMembers.length+' üye';$('empty').classList.add('hidden');$('chatlog').classList.remove('hidden');$('composer').classList.remove('hidden');
+  let keyState=await api('/groups/'+encodeURIComponent(id)+'/keys/current',undefined,'GET');
+  if(keyState.rotationRequired){
+   if(detail.group.role!=='admin')throw Error('Grup yöneticisinin yeni şifreleme anahtarını dağıtması bekleniyor.');
+   const rotated=await rotateGroupKey(id,activeGroupMembers,keyState.keyEpoch);activeGroupKey=rotated.key;activeGroupKeyEpoch=rotated.epoch;keyState={keyEpoch:rotated.epoch,rotationRequired:false};
+  }else if(keyState.ciphertext){
+   activeGroupKey=await getGroupEpochKey(id,keyState.keyEpoch);activeGroupKeyEpoch=keyState.keyEpoch;
+  }else throw Error('Bu grup için şifreleme anahtarı bulunamadı.');
+  const remote=(await api('/groups/'+encodeURIComponent(id)+'/messages',undefined,'GET')).messages||[];const historyKey='group_'+id;let local=readLocal(historyKey);
+  for(const m of remote){try{if(!local.some(x=>x.id===m.id)){const clear=await decryptGroupEnvelope(id,m);local.push({id:m.id,text:clear,mine:m.sender===me.username,createdAt:m.createdAt,sender:m.sender,readAt:m.readAt,deliveredAt:m.deliveredAt,keyEpoch:m.keyEpoch})}}catch(e){console.warn('Group decrypt',e)}}
+  writeLocalHistory(historyKey,local.slice(-500));await api('/groups/'+encodeURIComponent(id)+'/read',{},'POST');render();
  }catch(e){showMsg('Grup açılamadı: '+e.message,true)}
 }
 async function sendGroupText(text){
- if(!activeGroupId||!text.trim())return;const envelopes=[];
- for(const member of activeGroupMembers){if(!member.publicKey)throw Error('@'+member.username+' için açık anahtar bulunamadı.');const encrypted=sodium.crypto_box_seal(sodium.from_string(text),unb64(member.publicKey));envelopes.push({username:member.username,ciphertext:b64(encrypted)})}
- const d=await api('/groups/'+encodeURIComponent(activeGroupId)+'/messages',{envelopes});saveMessage('group_'+activeGroupId,{id:d.id,text,mine:true,createdAt:d.createdAt,sender:me.username});
+ if(!activeGroupId||!text.trim())return;
+ if(!activeGroupKey)throw Error('Grup anahtarı yüklenmedi; sohbeti yeniden açın.');
+ const nonce=sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+ const encrypted=sodium.crypto_secretbox_easy(sodium.from_string(text),nonce,activeGroupKey);
+ const payload=JSON.stringify({v:2,epoch:activeGroupKeyEpoch,nonce:b64(nonce),ciphertext:b64(encrypted)});
+ const envelopes=activeGroupMembers.map(member=>({username:member.username,ciphertext:b64(sodium.crypto_box_seal(sodium.from_string(payload),unb64(member.publicKey)))}));
+ const d=await api('/groups/'+encodeURIComponent(activeGroupId)+'/messages',{envelopes});
+ saveMessage('group_'+activeGroupId,{id:d.id,text,mine:true,createdAt:d.createdAt,sender:me.username,keyEpoch:d.keyEpoch});
 }
 $('newGroup').onclick=()=>void createGroup();
 let sendingText=false;$('send').onclick=async()=>{const input=$('draft'),text=input.value.trim();if(!text||(!peer&&!activeGroupId)||sendingText)return;const btn=$('send');sendingText=true;input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));try{btn.disabled=true;btn.textContent='Gönderiliyor…';if(activeGroupId){await sendGroupText(text);showMsg('Grup mesajı şifrelenerek gönderildi.')}else{const u=await api('/users/'+encodeURIComponent(peer),undefined,'GET');if(!u.publicKey)throw Error('Alıcının şifreleme anahtarı bulunamadı. Kullanıcı hesabını kontrol edin.');const plain=sodium.from_string(text);const encrypted=sodium.crypto_box_seal(plain,unb64(u.publicKey));const selfEncrypted=privateKey?sodium.crypto_box_seal(plain,unb64(me.publicKey)):null;const d=await api('/messages',{to:peer,ciphertext:b64(encrypted),...(selfEncrypted?{senderCiphertext:b64(selfEncrypted)}:{})});saveMessage(peer,{id:d.id,text,mine:true,createdAt:d.createdAt});showMsg('Mesaj gönderildi.')}}catch(e){if(!input.value)input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));showMsg('Mesaj gönderilemedi: '+(e?.message||String(e)),true)}finally{sendingText=false;btn.disabled=false;btn.textContent='Gönder'}};$('draft').addEventListener('input',()=>{if(!peer||activeGroupId||!ws||ws.readyState!==WebSocket.OPEN)return;const now=Date.now();if(now-lastTypingSent<900)return;lastTypingSent=now;ws.send(JSON.stringify({type:'typing',to:peer,active:$('draft').value.length>0}))});
