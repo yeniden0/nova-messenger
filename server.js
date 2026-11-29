@@ -275,13 +275,13 @@ app.post('/api/devices/pairing',pairingCreateLimiter,auth,asyncRoute(async(req,r
 }));
 app.get('/api/devices/pairing/pending',auth,asyncRoute(async(req,res)=>{
  const q=await db.query(`SELECT id,name,device_public_key AS "devicePublicKey",created_at AS "createdAt",pairing_expires_at AS "expiresAt"
- FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NOT NULL AND pairing_expires_at>now() AND paired_at IS NULL
+ FROM devices WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NOT NULL AND pairing_expires_at>now()
  ORDER BY created_at DESC`,[req.user.id]);
  res.json({requests:q.rows});
 }));
 app.delete('/api/devices/pairing/:id',auth,asyncRoute(async(req,res)=>{
- const result=await db.query(`UPDATE devices SET pairing_token_hash=NULL,pairing_expires_at=NULL,pairing_envelope=NULL,paired_at=NULL,device_public_key=NULL
- WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND pairing_token_hash IS NOT NULL AND paired_at IS NULL RETURNING id`,[req.params.id,req.user.id]);
+ const result=await db.query(`UPDATE devices SET pairing_token_hash=NULL,pairing_expires_at=NULL,pairing_envelope=NULL,paired_at=NULL,device_public_key=NULL,revoked_at=now()
+ WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND pairing_token_hash IS NOT NULL RETURNING id`,[req.params.id,req.user.id]);
  if(!result.rowCount)return res.status(404).json({error:'İptal edilebilir bekleyen eşleştirme isteği bulunamadı.'});
  res.json({ok:true});
 }));
