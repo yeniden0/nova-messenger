@@ -22,6 +22,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const sockets = new Map();
 const sendToUser = (userId, packet) => { const devices=sockets.get(userId); if(!devices)return; const raw=JSON.stringify(packet); for(const ws of devices.values())if(ws.readyState===WebSocket.OPEN){try{ws.send(raw)}catch{}} };
+const sendToDevice = (userId, deviceId, packet) => { const ws=sockets.get(userId)?.get(deviceId); if(ws?.readyState===WebSocket.OPEN){try{ws.send(JSON.stringify(packet))}catch{}} };
 const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
 const passwordSchema = z.string().min(12).max(200);
 const publicKeySchema = z.string().min(40).max(5000);
@@ -156,6 +157,28 @@ async function init() {
     );
     ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS key_epoch INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS key_rotation_required BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS device_encryption_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE TABLE IF NOT EXISTS group_device_key_envelopes (
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      epoch INTEGER NOT NULL CHECK (epoch > 0),
+      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(group_id,epoch,device_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_device_key_envelopes_device_idx ON group_device_key_envelopes(device_id,group_id,epoch);
+    CREATE TABLE IF NOT EXISTS group_device_message_envelopes (
+      message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
+      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      delivered_at TIMESTAMPTZ,
+      read_at TIMESTAMPTZ,
+      PRIMARY KEY(message_id,device_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_device_message_envelopes_device_idx ON group_device_message_envelopes(device_id,message_id);
+
     CREATE TABLE IF NOT EXISTS group_key_envelopes (
       group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
       epoch INTEGER NOT NULL CHECK (epoch > 0),
