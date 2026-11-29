@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { File, Paths } from 'expo-file-system';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import sodium from 'libsodium-wrappers-sumo';
 
@@ -12,6 +15,79 @@ type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string
 
 const b64 = (bytes: Uint8Array) => sodium.to_base64(bytes, sodium.base64_variants.URLSAFE_NO_PADDING);
 const unb64 = (value: string) => sodium.from_base64(value, sodium.base64_variants.URLSAFE_NO_PADDING);
+
+const createUuid = () => {
+  const bytes = sodium.randombytes_buf(16) as Uint8Array;
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+};
+
+const parseMediaPayload = (text: string) => {
+  try {
+    const value = JSON.parse(text);
+    return value?.v === 2 && value?.alg === 'xchacha20poly1305-ietf' && value.attachmentId ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+function MediaBubble({ payload, token }: { payload: any; token: string }) {
+  const [uri, setUri] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        await sodium.ready;
+        const response = await fetch(`${API}/api/media/encrypted/${encodeURIComponent(payload.attachmentId)}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Şifreli medya indirilemedi.');
+        const ciphertext = sodium.from_base64(data.ciphertext, sodium.base64_variants.ORIGINAL);
+        const clear = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+          null,
+          ciphertext,
+          sodium.from_string(payload.attachmentId),
+          null,
+          unb64(payload.nonce),
+          unb64(payload.key)
+        );
+        const safeName = String(payload.name || 'nova-file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+        const file = new File(Paths.cache, `${payload.attachmentId}-${safeName}`);
+        if (file.exists) file.delete();
+        await file.write(clear);
+        if (active) setUri(file.uri);
+      } catch (cause: any) {
+        if (active) setError(cause?.message || 'Medya açılamadı.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [payload.attachmentId, payload.key, payload.nonce, payload.name, token]);
+
+  if (loading) return <Text style={s.mediaHint}>🔒 Şifreli medya açılıyor…</Text>;
+  if (error) return <Text style={s.mediaError}>{error}</Text>;
+  if (payload.type === 'image' && uri) {
+    return <Image source={{ uri }} style={s.mediaImage} resizeMode="contain" />;
+  }
+  return (
+    <Pressable
+      style={s.mediaOpen}
+      onPress={() => {
+        void File.preview(new File(uri), { title: payload.name || 'NOVA medya' })
+          .catch((cause: any) => Alert.alert('NOVA', cause?.message || 'Dosya önizlenemedi.'));
+      }}
+    >
+      <Text style={s.mediaOpenText}>{payload.type === 'video' ? '▶ Videoyu aç' : '📄 Belgeyi aç'} · {payload.name || 'Dosya'}</Text>
+    </Pressable>
+  );
+}
 
 export default function Home() {
   const [screen, setScreen] = useState<'login'|'register'|'recover'>('login');
