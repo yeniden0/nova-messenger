@@ -82,6 +82,17 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const outsiderRead = await api(`/api/groups/${groupId}/messages`, outsider.token);
   assert.equal(outsiderRead.status, 404, 'non-member must not read group history');
 
+  const blockedBeforeRotation = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
+    envelopes: forgedEnvelopes
+  });
+  assert.equal(blockedBeforeRotation.status, 409, 'group messages must be blocked until the first epoch key is distributed');
+
+  const initialRotation = await api(`/api/groups/${groupId}/keys`, alice.token, 'POST', {
+    epoch: 1,
+    envelopes: [alice, bob].map(user => ({username:user.username,ciphertext:randomBytes(64).toString('base64')}))
+  });
+  assert.equal(initialRotation.status, 200, 'admin can distribute a complete first epoch envelope set');
+
   const duplicate = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
     envelopes: [...forgedEnvelopes, forgedEnvelopes[0]]
   });
@@ -109,4 +120,17 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     envelopes: [...forgedEnvelopes]
   });
   assert.equal(bobSend.status, 201, 'ordinary current member may send');
+
+  const addMember = await api(`/api/groups/${groupId}/members`, alice.token, 'POST', {username: outsider.username});
+  assert.equal(addMember.status, 201, 'admin can add a member');
+  const blockedAfterMembershipChange = await api(`/api/groups/${groupId}/messages`, bob.token, 'POST', {
+    envelopes: [...forgedEnvelopes, {username:outsider.username,ciphertext:randomBytes(64).toString('base64')}]
+  });
+  assert.equal(blockedAfterMembershipChange.status, 409, 'membership changes must require a fresh epoch before messages');
+
+  const newEpoch = await api(`/api/groups/${groupId}/keys`, alice.token, 'POST', {
+    epoch: 3,
+    envelopes: [alice, bob, outsider].map(user => ({username:user.username,ciphertext:randomBytes(64).toString('base64')}))
+  });
+  assert.equal(newEpoch.status, 200, 'admin can rotate keys for the updated roster');
 });
