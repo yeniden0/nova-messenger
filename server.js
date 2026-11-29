@@ -936,13 +936,20 @@ app.get('/api/groups/:id/device-keys/:epoch', auth, asyncRoute(async(req,res)=>{
   const epoch=Number(req.params.epoch);
   if(!Number.isSafeInteger(epoch)||epoch<1)return res.status(400).json({error:'Anahtar dönemi geçersiz.'});
   const q=await db.query(`
-    SELECT e.ciphertext FROM group_device_key_envelopes e
+    SELECT e.ciphertext,TRUE AS "deviceEnvelope" FROM group_device_key_envelopes e
     JOIN group_members gm ON gm.group_id=e.group_id AND gm.user_id=e.recipient_id
     JOIN chat_groups g ON g.id=e.group_id AND g.device_encryption_enabled=TRUE
     WHERE e.group_id=$1 AND e.epoch=$2 AND e.recipient_id=$3 AND e.device_id=$4
+    UNION ALL
+    SELECT legacy.ciphertext,FALSE AS "deviceEnvelope" FROM group_key_envelopes legacy
+    JOIN group_members gm ON gm.group_id=legacy.group_id AND gm.user_id=legacy.recipient_id
+    JOIN chat_groups g ON g.id=legacy.group_id AND g.device_encryption_enabled=TRUE
+    WHERE legacy.group_id=$1 AND legacy.epoch=$2 AND legacy.recipient_id=$3
+      AND NOT EXISTS(SELECT 1 FROM group_device_key_envelopes fresh WHERE fresh.group_id=$1 AND fresh.epoch=$2 AND fresh.device_id=$4)
+    LIMIT 1
   `,[req.params.id,epoch,req.user.id,req.deviceId]);
-  if(!q.rowCount)return res.status(404).json({error:'Bu cihaz için grup anahtar zarfı bulunamadı.'});
-  res.json({epoch,ciphertext:q.rows[0].ciphertext});
+  if(!q.rowCount)return res.status(404).json({error:'Bu cihaz veya hesap için grup anahtar zarfı bulunamadı.'});
+  res.json({epoch,ciphertext:q.rows[0].ciphertext,deviceEnvelope:q.rows[0].deviceEnvelope});
 }));
 
 app.post('/api/groups/:id/device-keys', auth, asyncRoute(async(req,res)=>{
@@ -997,14 +1004,25 @@ app.get('/api/groups/:id/device-messages', auth, asyncRoute(async(req,res)=>{
   const q=await db.query(`
     SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",
       gm.key_epoch AS "keyEpoch",e.ciphertext,e.delivered_at AS "deliveredAt",e.read_at AS "readAt",
-      (gm.sender_id=$2) AS mine
+      (gm.sender_id=$2) AS mine,TRUE AS "deviceEnvelope"
     FROM group_members mine
     JOIN chat_groups g ON g.id=mine.group_id AND g.device_encryption_enabled=TRUE
     JOIN group_messages gm ON gm.group_id=mine.group_id
     JOIN group_device_message_envelopes e ON e.message_id=gm.id AND e.recipient_id=$2 AND e.device_id=$3
     JOIN users u ON u.id=gm.sender_id
     WHERE mine.group_id=$1 AND mine.user_id=$2
-    ORDER BY gm.created_at ASC LIMIT 200
+    UNION ALL
+    SELECT gm.id,gm.sender_id AS "senderId",u.username AS sender,gm.created_at AS "createdAt",
+      gm.key_epoch AS "keyEpoch",legacy.ciphertext,legacy.delivered_at AS "deliveredAt",legacy.read_at AS "readAt",
+      (gm.sender_id=$2) AS mine,FALSE AS "deviceEnvelope"
+    FROM group_members mine
+    JOIN chat_groups g ON g.id=mine.group_id AND g.device_encryption_enabled=TRUE
+    JOIN group_messages gm ON gm.group_id=mine.group_id
+    JOIN group_message_envelopes legacy ON legacy.message_id=gm.id AND legacy.recipient_id=$2
+    JOIN users u ON u.id=gm.sender_id
+    WHERE mine.group_id=$1 AND mine.user_id=$2
+      AND NOT EXISTS(SELECT 1 FROM group_device_message_envelopes fresh WHERE fresh.message_id=gm.id)
+    ORDER BY "createdAt" ASC LIMIT 200
   `,[req.params.id,req.user.id,req.deviceId]);
   if(!q.rowCount){
     const member=await db.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
