@@ -89,11 +89,18 @@ async function init() {
       recovery_hash TEXT,
       recovery_vault TEXT,
       password_vault TEXT,
+      recovery_failed_attempts INTEGER NOT NULL DEFAULT 0,
+      recovery_locked_until TIMESTAMPTZ,
+      last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hash TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_vault TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS password_vault TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_failed_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_locked_until TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now();
+    CREATE INDEX IF NOT EXISTS users_last_activity_idx ON users(last_activity_at);
     CREATE TABLE IF NOT EXISTS devices (
       id UUID PRIMARY KEY,
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -250,6 +257,8 @@ async function auth(req, res, next) {
     req.token = token;
     const device=await db.query('SELECT device_id FROM sessions WHERE token_hash=$1',[hash(token)]);
     req.deviceId=device.rows[0]?.device_id||null;
+    // Track real account activity without writing on every polling request.
+    await db.query("UPDATE users SET last_activity_at=now() WHERE id=$1 AND last_activity_at < now()-interval '5 minutes'", [req.user.id]);
     next();
   } catch (error) { next(error); }
 }
@@ -299,6 +308,7 @@ app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
     return res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
   }
   const user = q.rows[0], token = newToken(), client = await db.connect();
+  await db.query('UPDATE users SET last_activity_at=now() WHERE id=$1', [user.id]);
   try {
     await client.query('BEGIN');
     const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
@@ -324,11 +334,52 @@ app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
   res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, passwordVault: user.password_vault });
 }));
 
-app.get('/api/recovery-vault/:username', recoveryLimiter, asyncRoute(async (req, res) => {
-  const username = usernameSchema.parse(req.params.username).toLowerCase();
-  const q = await db.query('SELECT recovery_vault FROM users WHERE username=$1', [username]);
-  if (!q.rowCount || !q.rows[0].recovery_vault) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
-  res.json({ recoveryVault: q.rows[0].recovery_vault });
+async function verifyRecoveryKeyInTransaction(client, username, recoveryKey) {
+  const result = await client.query(
+    'SELECT id,username,public_key,recovery_hash,recovery_vault,recovery_failed_attempts,recovery_locked_until FROM users WHERE username=$1 FOR UPDATE',
+    [username.toLowerCase()]
+  );
+  if (!result.rowCount || !result.rows[0].recovery_hash) return { status: 404 };
+  const user = result.rows[0];
+  const lockedUntil = user.recovery_locked_until ? new Date(user.recovery_locked_until) : null;
+  if (lockedUntil && lockedUntil.getTime() > Date.now()) {
+    return { status: 429, retryAfter: Math.max(1, Math.ceil((lockedUntil.getTime() - Date.now()) / 1000)) };
+  }
+  const valid = await argon2.verify(user.recovery_hash, recoveryKey);
+  if (!valid) {
+    const attempts = Number(user.recovery_failed_attempts || 0) + 1;
+    if (attempts >= 3) {
+      await client.query(
+        "UPDATE users SET recovery_failed_attempts=0,recovery_locked_until=now()+interval '1 hour' WHERE id=$1",
+        [user.id]
+      );
+      return { status: 429, retryAfter: 3600, locked: true };
+    }
+    await client.query('UPDATE users SET recovery_failed_attempts=$1 WHERE id=$2', [attempts, user.id]);
+    return { status: 401, remaining: 3 - attempts };
+  }
+  await client.query(
+    'UPDATE users SET recovery_failed_attempts=0,recovery_locked_until=NULL WHERE id=$1',
+    [user.id]
+  );
+  return { status: 200, user };
+}
+
+app.post('/api/recovery/verify', recoveryLimiter, asyncRoute(async (req, res) => {
+  const data = z.object({ username: usernameSchema, recoveryKey: z.string().min(35).max(100) }).parse(req.body);
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const checked = await verifyRecoveryKeyInTransaction(client, data.username, data.recoveryKey);
+    await client.query('COMMIT');
+    if (checked.status === 404) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
+    if (checked.status === 401) return res.status(401).json({ error: 'Güvenlik anahtarı yanlış.', attemptsRemaining: checked.remaining });
+    if (checked.status === 429) return res.status(429).json({ error: 'Güvenlik anahtarı üç kez yanlış girildi. Bir saat sonra tekrar deneyin.', retryAfter: checked.retryAfter });
+    res.json({ recoveryVault: checked.user.recovery_vault });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }));
 
 app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
@@ -340,17 +391,20 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     deviceId: z.string().uuid(),
     deviceName: z.string().trim().min(1).max(80).default('NOVA cihazı')
   }).parse(req.body);
-  const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
-  if (!q.rowCount || !q.rows[0].recovery_hash || !(await argon2.verify(q.rows[0].recovery_hash, data.recoveryKey))) {
-    return res.status(401).json({ error: 'Kurtarma anahtarı doğrulanamadı.' });
-  }
-  const user = q.rows[0];
   const passwordHash = await argon2.hash(data.newPassword, { type: argon2.argon2id });
   const token = newToken();
   const client = await db.connect();
   let revokedIds = [];
   try {
     await client.query('BEGIN');
+    const checked = await verifyRecoveryKeyInTransaction(client, data.username, data.recoveryKey);
+    if (checked.status !== 200) {
+      await client.query('COMMIT');
+      if (checked.status === 404) return res.status(404).json({ error: 'Kurtarma kaydı bulunamadı.' });
+      if (checked.status === 401) return res.status(401).json({ error: 'Güvenlik anahtarı yanlış.', attemptsRemaining: checked.remaining });
+      return res.status(429).json({ error: 'Güvenlik anahtarı üç kez yanlış girildi. Bir saat sonra tekrar deneyin.', retryAfter: checked.retryAfter });
+    }
+    const user = checked.user;
     const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
     if (existing.rowCount && existing.rows[0].user_id !== user.id) {
       await client.query('ROLLBACK');
@@ -372,7 +426,7 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     }
     await client.query(`UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE
       WHERE EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=chat_groups.id AND gm.user_id=$1)`, [user.id]);
-    await client.query('UPDATE users SET password_hash=$1,password_vault=$2 WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
+    await client.query('UPDATE users SET password_hash=$1,password_vault=$2,last_activity_at=now() WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
     await client.query('DELETE FROM sessions WHERE user_id=$1', [user.id]);
     if (existing.rowCount) {
       await client.query('UPDATE devices SET name=$1,last_seen_at=now() WHERE id=$2 AND user_id=$3', [data.deviceName,data.deviceId,user.id]);
@@ -383,13 +437,43 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
-  const userSockets = sockets.get(user.id);
+  const userSockets = sockets.get(checked.user.id);
   for (const deviceId of revokedIds) {
     const oldSocket = userSockets?.get(deviceId);
     if (oldSocket) oldSocket.close(4001, 'Account recovered');
     userSockets?.delete(deviceId);
   }
-  res.json({ token, user: { id: user.id, username: user.username, publicKey: user.public_key }, recoveryVault: user.recovery_vault, passwordVault: data.passwordVault });
+  res.json({ token, user: { id: checked.user.id, username: checked.user.username, publicKey: checked.user.public_key }, recoveryVault: checked.user.recovery_vault, passwordVault: data.passwordVault });
+}));
+
+app.post('/api/password/change', auth, recoveryLimiter, asyncRoute(async (req, res) => {
+  const data = z.object({
+    recoveryKey: z.string().min(35).max(100),
+    newPassword: passwordSchema,
+    passwordVault: encryptedVaultSchema
+  }).parse(req.body);
+  const passwordHash = await argon2.hash(data.newPassword, { type: argon2.argon2id });
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const checked = await verifyRecoveryKeyInTransaction(client, req.user.username, data.recoveryKey);
+    if (checked.status !== 200) {
+      await client.query('COMMIT');
+      if (checked.status === 404) return res.status(404).json({ error: 'Hesap bulunamadı.' });
+      if (checked.status === 401) return res.status(401).json({ error: 'Güvenlik anahtarı yanlış.', attemptsRemaining: checked.remaining });
+      return res.status(429).json({ error: 'Güvenlik anahtarı üç kez yanlış girildi. Bir saat sonra tekrar deneyin.', retryAfter: checked.retryAfter });
+    }
+    await client.query(
+      'UPDATE users SET password_hash=$1,password_vault=$2,last_activity_at=now() WHERE id=$3',
+      [passwordHash, data.passwordVault, req.user.id]
+    );
+    await client.query('DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2', [req.user.id, hash(req.token)]);
+    await client.query('COMMIT');
+    res.json({ ok: true, message: 'Parola güncellendi. Güvenlik anahtarınız değişmedi.' });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }));
 
 // Device pairing: the server relays only a sealed-box envelope; it never receives a plaintext account key.
@@ -1152,6 +1236,31 @@ app.use((error, _req, res, _next) => {
 });
 
 await init();
+async function purgeInactiveAccounts() {
+  let deleted = 0;
+  while (true) {
+    const result = await db.query(`
+      WITH expired AS (
+        SELECT id FROM users
+        WHERE last_activity_at < now()-interval '1 year'
+        ORDER BY last_activity_at
+        LIMIT 100
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM users u USING expired e
+      WHERE u.id=e.id
+      RETURNING u.id
+    `);
+    deleted += result.rowCount;
+    if (result.rowCount < 100) break;
+  }
+  if (deleted) console.log(`NOVA: ${deleted} inactive account(s) permanently deleted.`);
+}
+await purgeInactiveAccounts().catch(error => console.error('NOVA inactive-account cleanup failed:', error));
+const inactivityCleanupTimer = setInterval(() => {
+  void purgeInactiveAccounts().catch(error => console.error('NOVA inactive-account cleanup failed:', error));
+}, 60 * 60 * 1000);
+inactivityCleanupTimer.unref();
 const server = app.listen(PORT, () => console.log(`NOVA API ${PORT} portunda çalışıyor.`));
 const wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', async (req, socket, head) => {
