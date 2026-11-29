@@ -206,17 +206,17 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
   const uploadedGroupMedia = await api('/api/media/encrypted', alice.token, 'POST', {
     id: groupMediaId,
     ciphertext: sodium.to_base64(encryptedMedia, sodium.base64_variants.ORIGINAL),
-    mimeType: 'application/octet-stream'
+    mimeType: 'audio/webm'
   });
-  assert.equal(uploadedGroupMedia.status, 201, 'group media ciphertext is uploaded without plaintext');
+  assert.equal(uploadedGroupMedia.status, 201, 'group audio ciphertext is uploaded without plaintext');
 
   const mediaPayload = JSON.stringify({
-    v: 2, alg: 'xchacha20poly1305-ietf', type: 'document',
+    v: 2, alg: 'xchacha20poly1305-ietf', type: 'audio',
     attachmentId: groupMediaId,
     key: b64(groupMediaKey),
     nonce: b64(groupMediaNonce),
-    mimeType: 'application/octet-stream',
-    name: 'group-fixture.bin'
+    mimeType: 'audio/webm',
+    name: 'group-voice-note.webm'
   });
   const groupMediaNonce2 = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
   const groupMediaWrapper = sodium.from_string(JSON.stringify({
