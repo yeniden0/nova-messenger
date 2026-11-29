@@ -90,7 +90,19 @@ async function init() {
       id UUID PRIMARY KEY,
       name TEXT NOT NULL CHECK (char_length(name) BETWEEN 2 AND 60),
       created_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      key_epoch INTEGER NOT NULL DEFAULT 0 CHECK (key_epoch >= 0),
+      key_rotation_required BOOLEAN NOT NULL DEFAULT TRUE
+    );
+    ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS key_epoch INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS key_rotation_required BOOLEAN NOT NULL DEFAULT TRUE;
+    CREATE TABLE IF NOT EXISTS group_key_envelopes (
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      epoch INTEGER NOT NULL CHECK (epoch > 0),
+      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(group_id,epoch,recipient_id)
     );
     CREATE TABLE IF NOT EXISTS group_members (
       group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
@@ -370,6 +382,7 @@ app.post('/api/groups/:id/members', auth, asyncRoute(async(req,res)=>{
     const user=await client.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=$1',[data.username.toLowerCase()]);
     if(!user.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Kullanıcı bulunamadı.'});}
     const added=await client.query("INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT DO NOTHING RETURNING user_id",[req.params.id,user.rows[0].id]);
+    if(added.rowCount)await client.query('UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE WHERE id=$1',[req.params.id]);
     await client.query('COMMIT');
     res.status(added.rowCount?201:200).json({member:user.rows[0],alreadyMember:!added.rowCount});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
@@ -415,6 +428,7 @@ app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=
       if(admins.rows[0].n<=1){await client.query('ROLLBACK');return res.status(400).json({error:'Son yönetici gruptan ayrılamaz.'});}
     }
     await client.query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
+    await client.query('UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE WHERE id=$1',[req.params.id]);
     await client.query('COMMIT');
     res.json({ok:true});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
@@ -428,6 +442,8 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
     // Serialize sending against member additions/removals so envelopes match the committed roster.
     const group=await client.query('SELECT id FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const groupState=await client.query('SELECT key_rotation_required AS "rotationRequired",key_epoch AS "keyEpoch" FROM chat_groups WHERE id=$1',[req.params.id]);
+    if(groupState.rows[0].rotationRequired){await client.query('ROLLBACK');return res.status(409).json({error:'Grup üyeliği değişti. Yeni mesajlardan önce grup şifreleme anahtarı yenilenmeli.'});}
     const roster=await client.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
     members=roster.rows;
     if(!members.some(m=>m.id===req.user.id)){await client.query('ROLLBACK');return res.status(403).json({error:'Bu gruba mesaj gönderme yetkiniz yok.'});}
@@ -445,6 +461,39 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async(req,res)=>{
     for(const [username,userId] of expected){const socket=sockets.get(userId);if(socket?.readyState===WebSocket.OPEN){try{socket.send(JSON.stringify({type:'group_message',groupId:req.params.id,id,from:req.user.username,ciphertext:supplied.get(username),createdAt}))}catch{}}}
     res.status(201).json({id,createdAt});
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
+app.post('/api/groups/:id/keys', auth, asyncRoute(async(req,res)=>{
+  const data=z.object({epoch:z.number().int().positive(),envelopes:z.array(z.object({username:usernameSchema,ciphertext:z.string().min(20).max(20000)})).min(1).max(100)}).parse(req.body);
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    const group=await client.query('SELECT id,key_epoch AS "keyEpoch",key_rotation_required AS "rotationRequired" FROM chat_groups WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!group.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Grup bulunamadı.'});}
+    const admin=await client.query("SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2 AND role='admin'",[req.params.id,req.user.id]);
+    if(!admin.rowCount){await client.query('ROLLBACK');return res.status(403).json({error:'Grup anahtarını yalnızca yönetici yenileyebilir.'});}
+    const roster=await client.query('SELECT u.id,u.username FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1',[req.params.id]);
+    const expected=new Map(roster.rows.map(m=>[m.username,m.id]));
+    const normalized=data.envelopes.map(e=>({username:e.username.toLowerCase(),ciphertext:e.ciphertext}));
+    const supplied=new Map(normalized.map(e=>[e.username,e.ciphertext]));
+    const expectedEpoch=group.rows[0].keyEpoch+1;
+    if(data.epoch!==expectedEpoch||normalized.length!==expected.size||supplied.size!==expected.size||[...expected.keys()].some(n=>!supplied.has(n))){
+      await client.query('ROLLBACK');return res.status(409).json({error:'Anahtar dönemi veya üye zarfları güncel grup üyeliğiyle eşleşmiyor.'});
+    }
+    for(const [username,userId] of expected){
+      await client.query('INSERT INTO group_key_envelopes(group_id,epoch,recipient_id,ciphertext) VALUES($1,$2,$3,$4)',[req.params.id,data.epoch,userId,supplied.get(username)]);
+    }
+    await client.query('UPDATE chat_groups SET key_epoch=$2,key_rotation_required=FALSE WHERE id=$1',[req.params.id,data.epoch]);
+    await client.query('COMMIT');
+    res.json({ok:true,epoch:data.epoch});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
+app.get('/api/groups/:id/keys/current', auth, asyncRoute(async(req,res)=>{
+  const q=await db.query(`SELECT g.key_epoch AS "keyEpoch",g.key_rotation_required AS "rotationRequired",e.ciphertext
+    FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id AND gm.user_id=$2
+    LEFT JOIN group_key_envelopes e ON e.group_id=g.id AND e.epoch=g.key_epoch AND e.recipient_id=$2
+    WHERE g.id=$1`,[req.params.id,req.user.id]);
+  if(!q.rowCount)return res.status(404).json({error:'Grup bulunamadı veya üyeliğiniz yok.'});
+  res.json(q.rows[0]);
 }));
 app.post('/api/groups/:id/read', auth, asyncRoute(async(req,res)=>{
   const client=await db.connect();
