@@ -73,6 +73,19 @@ body:has(#app.chat-open)>.shell>footer{display:none}
  #app.chat-open .composer-row{gap:8px}
  #app.chat-open .plus-btn{width:43px;height:43px;min-width:43px!important;flex-basis:43px}
 }
+
+/* iOS keyboard: size the chat to the actually visible viewport */
+html,body{height:100%;min-height:0}
+body:has(#app.chat-open){height:var(--nova-visible-height,100dvh);min-height:0;overflow:hidden}
+.shell:has(#app.chat-open){height:var(--nova-visible-height,100dvh);min-height:0;overflow:hidden}
+#app.chat-open{height:calc(var(--nova-visible-height,100dvh) - 66px);min-height:0;overflow:hidden}
+#app.chat-open .chat{height:100%;min-height:0;max-height:100%;overflow:hidden}
+#app.chat-open .chatlog{min-height:0;max-height:none;flex:1 1 0;overflow-y:auto}
+#app.chat-open .composer{flex:0 0 auto;margin-top:0}
+@media(max-width:720px){
+ #app.chat-open{height:calc(var(--nova-visible-height,100dvh) - 66px)}
+ #app.chat-open .chat{min-height:0}
+}
 </style></head>
 <body><main class="shell"><header class="top"><div><div class="brand">NOVA</div><div class="sub">Bağımsız mesajlaşma</div></div><div id="topRight" class="sub">Telefon numarası yok · E-posta yok</div></header>
 <section id="auth" class="auth"><h1>Mesajlaşmaya başla</h1><div class="muted">Kullanıcı adınla bağlan. Telefon numarası veya e-posta gerekmez.</div><div class="tabs"><button id="tabLogin" class="active">Giriş yap</button><button id="tabRegister">Hesap oluştur</button><button id="tabRecover">Kurtarma</button></div>
@@ -191,6 +204,15 @@ async function restoreSession(){
   else showMsg('Oturum bilgisi korundu ancak sunucuya şu an ulaşılamıyor. İnternet bağlantısı geldiğinde otomatik yeniden denenecek.',true);
  }
 }
+
+function syncVisibleViewport(){
+ const vv=window.visualViewport;
+ const h=vv&&vv.height?vv.height:window.innerHeight;
+ document.documentElement.style.setProperty('--nova-visible-height',h+'px');
+}
+syncVisibleViewport();
+window.addEventListener('resize',syncVisibleViewport,{passive:true});
+if(window.visualViewport){window.visualViewport.addEventListener('resize',syncVisibleViewport,{passive:true});window.visualViewport.addEventListener('scroll',syncVisibleViewport,{passive:true});}
 void restoreSession();
 window.addEventListener('online',()=>{if(!me&&token)void restoreSession();});
 })();
