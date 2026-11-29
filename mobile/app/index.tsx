@@ -11,7 +11,10 @@ const API = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/$/, '');
 const APP_LINK_BASE = (process.env.EXPO_PUBLIC_APP_LINK_BASE || API).replace(/\/$/, '');
 
 type User = { id: string; username: string; publicKey: string };
-type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string };
+type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string; sender?: string; keyEpoch?: number };
+type GroupMember = { username: string; publicKey?: string; role: 'admin' | 'member' };
+type GroupSummary = { id: string; name: string; role: 'admin' | 'member'; memberCount?: number; members?: GroupMember[] };
+type ActiveGroup = GroupSummary & { members: GroupMember[] };
 
 const b64 = (bytes: Uint8Array) => sodium.to_base64(bytes, sodium.base64_variants.URLSAFE_NO_PADDING);
 const unb64 = (value: string) => sodium.from_base64(value, sodium.base64_variants.URLSAFE_NO_PADDING);
@@ -123,6 +126,10 @@ export default function Home() {
   const [target, setTarget] = useState('');
   const [pendingDeepLink, setPendingDeepLink] = useState('');
   const [peer, setPeer] = useState<User|null>(null);
+  const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [groupNameDraft, setGroupNameDraft] = useState('');
+  const [groupMembersDraft, setGroupMembersDraft] = useState('');
+  const [activeGroup, setActiveGroup] = useState<ActiveGroup|null>(null);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
@@ -131,6 +138,8 @@ export default function Home() {
   const meRef = useRef<User|null>(null);
   const privateRef = useRef('');
   const peerRef = useRef<User|null>(null);
+  const activeGroupRef = useRef<ActiveGroup|null>(null);
+  const groupKeyCacheRef = useRef(new Map<string, Uint8Array>());
   const busyRef = useRef(false);
 
   const api = useCallback(async (path: string, body?: unknown, method = 'POST', authToken = tokenRef.current) => {
