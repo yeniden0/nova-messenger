@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
 
 const databaseUrl = process.env.NOVA_TEST_DATABASE_URL;
 
@@ -73,8 +73,15 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   const outsider = await register('media_outsider');
 
   const clearFixture = randomBytes(4096);
-  const opaqueCiphertext = Buffer.concat([clearFixture, randomBytes(16)]).toString('base64');
   const mediaId = randomUUID();
+  const mediaKey = randomBytes(32);
+  const mediaIv = randomBytes(12);
+  const encryptedFixture = await webcrypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: mediaIv, additionalData: new TextEncoder().encode(mediaId) },
+    mediaKey,
+    clearFixture
+  );
+  const opaqueCiphertext = Buffer.from(encryptedFixture).toString('base64');
   const uploaded = await api('/api/media/encrypted', sender.token, 'POST', {
     id: mediaId,
     ciphertext: opaqueCiphertext,
@@ -95,6 +102,17 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.equal(recipientDownload.status, 200, 'recipient device with a message envelope can download ciphertext');
   assert.equal(recipientDownload.body.ciphertext, opaqueCiphertext, 'server returns exact ciphertext without decrypting it');
   assert.equal(recipientDownload.body.mimeType, 'application/octet-stream');
+  const recovered = await webcrypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: mediaIv, additionalData: new TextEncoder().encode(mediaId) },
+    mediaKey,
+    Buffer.from(recipientDownload.body.ciphertext, 'base64')
+  );
+  assert.deepEqual(Buffer.from(recovered), clearFixture, 'authorized client can authenticate and decrypt the downloaded bytes');
+  await assert.rejects(webcrypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: mediaIv, additionalData: new TextEncoder().encode(randomUUID()) },
+    mediaKey,
+    Buffer.from(recipientDownload.body.ciphertext, 'base64')
+  ), 'attachment UUID is authenticated as AAD');
 
   const senderDownload = await api(`/api/media/encrypted/${uploaded.body.id}`, sender.token);
   assert.equal(senderDownload.status, 200, 'sender device self-envelope permits download');
