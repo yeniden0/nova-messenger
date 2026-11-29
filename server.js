@@ -168,16 +168,6 @@ async function init() {
       PRIMARY KEY(group_id,epoch,device_id)
     );
     CREATE INDEX IF NOT EXISTS group_device_key_envelopes_device_idx ON group_device_key_envelopes(device_id,group_id,epoch);
-    CREATE TABLE IF NOT EXISTS group_device_message_envelopes (
-      message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
-      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-      ciphertext TEXT NOT NULL,
-      delivered_at TIMESTAMPTZ,
-      read_at TIMESTAMPTZ,
-      PRIMARY KEY(message_id,device_id)
-    );
-    CREATE INDEX IF NOT EXISTS group_device_message_envelopes_device_idx ON group_device_message_envelopes(device_id,message_id);
 
     CREATE TABLE IF NOT EXISTS group_key_envelopes (
       group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
@@ -201,6 +191,17 @@ async function init() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS key_epoch INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS group_device_message_envelopes (
+      message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
+      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      delivered_at TIMESTAMPTZ,
+      read_at TIMESTAMPTZ,
+      PRIMARY KEY(message_id,device_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_device_message_envelopes_device_idx ON group_device_message_envelopes(device_id,message_id);
+
     CREATE TABLE IF NOT EXISTS group_message_envelopes (
       message_id UUID NOT NULL REFERENCES group_messages(id) ON DELETE CASCADE,
       recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
