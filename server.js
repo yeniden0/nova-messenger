@@ -88,6 +88,10 @@ async function init() {
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS pairing_expires_at TIMESTAMPTZ;
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS pairing_envelope TEXT;
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS paired_at TIMESTAMPTZ;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS message_public_key TEXT;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS message_key_version INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS message_key_created_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS devices_message_keys_active_idx ON devices(user_id,id) WHERE revoked_at IS NULL AND message_public_key IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS devices_pairing_token_idx ON devices(pairing_token_hash) WHERE pairing_token_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS devices_user_active_idx ON devices(user_id,last_seen_at DESC) WHERE revoked_at IS NULL;
     CREATE TABLE IF NOT EXISTS sessions (
@@ -336,6 +340,36 @@ app.post('/api/keys/password-vault', auth, asyncRoute(async (req, res) => {
 app.post('/api/logout', auth, asyncRoute(async (req, res) => {
   await db.query('DELETE FROM sessions WHERE token_hash=$1', [hash(req.token)]);
   res.json({ ok: true });
+}));
+// Device message-key enrollment. This key is deliberately separate from the one-time pairing key and the legacy account key.
+const deviceMessagePublicKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Geçersiz cihaz açık anahtarı.');
+app.put('/api/devices/me/message-key', auth, asyncRoute(async (req, res) => {
+  if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
+  const data = z.object({ publicKey: deviceMessagePublicKeySchema, version: z.literal(1).default(1) }).parse(req.body);
+  if (Buffer.from(data.publicKey, 'base64url').length !== 32) return res.status(400).json({ error: 'Cihaz açık anahtarı 32 bayt olmalıdır.' });
+  const result = await db.query(`
+    UPDATE devices SET message_public_key=COALESCE(message_public_key,$1),
+      message_key_version=1,
+      message_key_created_at=COALESCE(message_key_created_at,now())
+    WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL AND pairing_token_hash IS NULL
+    RETURNING message_public_key AS "publicKey",message_key_version AS version,message_key_created_at AS "createdAt"
+  `, [data.publicKey, req.deviceId, req.user.id]);
+  if (!result.rowCount) return res.status(404).json({ error: 'Etkin cihaz kaydı bulunamadı.' });
+  if (result.rows[0].publicKey !== data.publicKey) return res.status(409).json({ error: 'Bu cihazda zaten başka bir mesaj anahtarı kayıtlı. Anahtar değiştirme işlemi ayrı onay gerektirir.' });
+  res.json({ key: result.rows[0] });
+}));
+app.get('/api/users/:username/devices', auth, asyncRoute(async (req, res) => {
+  const username = usernameSchema.parse(req.params.username).toLowerCase();
+  const owner = await db.query('SELECT id FROM users WHERE username=$1', [username]);
+  if (!owner.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+  const q = await db.query(`
+    SELECT id,name,message_public_key AS "publicKey",message_key_version AS "version",
+           message_key_created_at AS "createdAt"
+    FROM devices
+    WHERE user_id=$1 AND revoked_at IS NULL AND pairing_token_hash IS NULL
+    ORDER BY created_at ASC
+  `, [owner.rows[0].id]);
+  res.json({ devices: q.rows });
 }));
 app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
   const username = usernameSchema.parse(req.params.username).toLowerCase();
