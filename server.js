@@ -272,7 +272,9 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     username: usernameSchema,
     recoveryKey: z.string().min(35).max(100),
     newPassword: passwordSchema,
-    passwordVault: encryptedVaultSchema
+    passwordVault: encryptedVaultSchema,
+    deviceId: z.string().uuid(),
+    deviceName: z.string().trim().min(1).max(80).default('NOVA cihazı')
   }).parse(req.body);
   const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
   if (!q.rowCount || !q.rows[0].recovery_hash || !(await argon2.verify(q.rows[0].recovery_hash, data.recoveryKey))) {
@@ -286,7 +288,11 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     await client.query('BEGIN');
     await client.query('UPDATE users SET password_hash=$1,password_vault=$2 WHERE id=$3', [passwordHash, data.passwordVault, user.id]);
     await client.query('DELETE FROM sessions WHERE user_id=$1', [user.id]);
-    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval \'30 days\')', [hash(token), user.id]);
+    await client.query(
+      'INSERT INTO devices(id,user_id,name,public_key) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,last_seen_at=now(),revoked_at=NULL WHERE devices.user_id=EXCLUDED.user_id',
+      [data.deviceId, user.id, data.deviceName, user.public_key]
+    );
+    await client.query('INSERT INTO sessions(token_hash,user_id,expires_at,device_id) VALUES($1,$2,now()+interval \'30 days\',$3)', [hash(token), user.id, data.deviceId]);
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
