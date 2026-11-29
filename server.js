@@ -655,11 +655,31 @@ app.post('/api/media/encrypted', mediaUploadLimiter, auth, asyncRoute(async (req
     return res.status(413).json({ error: 'Şifreli dosya boyutu veya Base64 biçimi geçersiz.' });
   }
   const id = data.id;
-  await db.query(
-    'INSERT INTO encrypted_attachments(id,uploader_id,ciphertext,mime_type,byte_size) VALUES($1,$2,$3,$4,$5)',
-    [id, req.user.id, encryptedBytes, data.mimeType, encryptedBytes.length]
-  );
-  res.status(201).json({ id, byteSize: encryptedBytes.length });
+  if (objectStore) {
+    const storageKey = `nova/encrypted-media/${id}`;
+    await objectStore.send(new PutObjectCommand({
+      Bucket: s3Bucket,
+      Key: storageKey,
+      Body: encryptedBytes,
+      ContentType: 'application/octet-stream',
+      Metadata: { 'nova-mime-type': data.mimeType }
+    }));
+    try {
+      await db.query(
+        'INSERT INTO encrypted_attachments(id,uploader_id,ciphertext,storage_key,mime_type,byte_size) VALUES($1,$2,NULL,$3,$4,$5)',
+        [id, req.user.id, storageKey, data.mimeType, encryptedBytes.length]
+      );
+    } catch (error) {
+      try { await objectStore.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: storageKey })); } catch {}
+      throw error;
+    }
+  } else {
+    await db.query(
+      'INSERT INTO encrypted_attachments(id,uploader_id,ciphertext,storage_key,mime_type,byte_size) VALUES($1,$2,$3,NULL,$4,$5)',
+      [id, req.user.id, encryptedBytes, data.mimeType, encryptedBytes.length]
+    );
+  }
+  res.status(201).json({ id, byteSize: encryptedBytes.length, storage: objectStore ? 'object' : 'database' });
 }));
 
 app.delete('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
