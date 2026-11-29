@@ -412,6 +412,10 @@ app.delete('/api/devices/:id',auth,asyncRoute(async(req,res)=>{
   if(!removed.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Aktif cihaz bulunamadı.'});}
   await client.query('DELETE FROM sessions WHERE device_id=$1',[req.params.id]);
   await client.query('DELETE FROM message_device_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query('DELETE FROM group_device_key_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query('DELETE FROM group_device_message_envelopes WHERE device_id=$1',[req.params.id]);
+  await client.query(`UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE
+    WHERE EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=chat_groups.id AND gm.user_id=$1)`,[req.user.id]);
   await client.query('COMMIT');
   const socketsForUser=sockets.get(req.user.id);const old=socketsForUser?.get(req.params.id);if(old)old.close(4001,'Device revoked');socketsForUser?.delete(req.params.id);
   res.json({ok:true});
