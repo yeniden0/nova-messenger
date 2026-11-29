@@ -186,7 +186,7 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:bobSecondDeviceId,ciphertext:randomBytes(64).toString('base64')}],
     senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')},{deviceId:pairedDeviceId,ciphertext:randomBytes(64).toString('base64')}]
   });
-  assert.equal(completeEnvelopeSet.status,201,'complete per-device envelope set is accepted');
+  assert.equal(completeEnvelopeSet.status,201,'complete per-device envelope set is accepted: '+JSON.stringify(completeEnvelopeSet.body));
   assert.equal(completeEnvelopeSet.body.deviceEnvelope,true);
   const bobHistory = await api(`/api/conversations/${alice.username}/messages`,bob.token);
   const bobDeviceMessage = bobHistory.body.messages.find(message=>message.id===completeEnvelopeSet.body.id);
