@@ -1142,6 +1142,39 @@ export default function Home() {
         </Pressable>
       </View>
 
+      <View style={s.groupCreate}>
+        <TextInput
+          style={[s.input, { marginBottom: 6 }]}
+          placeholder="Yeni grup adı"
+          value={groupName}
+          onChangeText={setGroupName}
+        />
+        <TextInput
+          style={[s.input, { marginBottom: 6 }]}
+          placeholder="Üye kullanıcı adları (virgülle)"
+          value={groupMembers}
+          onChangeText={setGroupMembers}
+          autoCapitalize="none"
+        />
+        <Pressable style={s.groupCreateButton} onPress={createGroup}>
+          <Text style={s.buttonText}>Grup oluştur</Text>
+        </Pressable>
+      </View>
+
+      {groups.length > 0 && (
+        <ScrollView horizontal style={s.groupList} contentContainerStyle={{ gap: 8 }}>
+          {groups.map(group => (
+            <Pressable
+              key={group.id}
+              style={[s.groupChip, activeGroup?.id === group.id && s.groupChipActive]}
+              onPress={() => { void openGroup(group); }}
+            >
+              <Text style={s.groupChipText}>{group.name}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+
       <View style={s.searchRow}>
         <TextInput
           style={[s.input, { flex: 1, marginBottom: 0 }]}
@@ -1155,9 +1188,9 @@ export default function Home() {
         </Pressable>
       </View>
 
-      {peer ? (
+      {peer || activeGroup ? (
         <>
-          <Text style={s.heading}>@{peer.username}</Text>
+          <Text style={s.heading}>{peer ? '@' + peer.username : activeGroup?.name}</Text>
           <ScrollView
             style={s.chat}
             contentContainerStyle={{ paddingBottom: 12 }}
@@ -1178,9 +1211,11 @@ export default function Home() {
           </ScrollView>
 
           <View style={s.sendRow}>
-            <Pressable style={s.smallButton} onPress={pickAttachment}>
-              <Text style={s.buttonText}>＋</Text>
-            </Pressable>
+            {!activeGroup && (
+              <Pressable style={s.smallButton} onPress={pickAttachment}>
+                <Text style={s.buttonText}>＋</Text>
+              </Pressable>
+            )}
             <TextInput
               style={[s.input, { flex: 1, marginBottom: 0 }]}
               placeholder="Mesaj yaz"
@@ -1195,7 +1230,7 @@ export default function Home() {
         </>
       ) : (
         <View style={s.empty}>
-          <Text style={s.body}>Sohbet başlatmak için kullanıcı adını yaz.</Text>
+          <Text style={s.body}>Bir kullanıcıyla sohbet açın veya yukarıdan bir grup seçin.</Text>
         </View>
       )}
 
@@ -1288,6 +1323,12 @@ const s = StyleSheet.create({
     paddingVertical: 12
   },
   link: { color: '#5268ee', fontWeight: '700' },
+  groupCreate: { marginBottom: 10 },
+  groupCreateButton: { backgroundColor: '#6576e9', padding: 11, borderRadius: 10, alignItems: 'center', marginBottom: 6 },
+  groupList: { maxHeight: 44, marginBottom: 8 },
+  groupChip: { backgroundColor: '#e6e9f3', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18 },
+  groupChipActive: { backgroundColor: '#5268ee' },
+  groupChipText: { color: '#26304d', fontWeight: '700' },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   smallButton: {
     backgroundColor: '#5268ee',
