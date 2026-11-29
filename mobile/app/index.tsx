@@ -118,6 +118,9 @@ export default function Home() {
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [recoveryShown, setRecoveryShown] = useState('');
+  const [passwordChangeMode, setPasswordChangeMode] = useState(false);
+  const [passwordChangeKey, setPasswordChangeKey] = useState('');
+  const [passwordChangeNew, setPasswordChangeNew] = useState('');
   const [token, setToken] = useState('');
   const [me, setMe] = useState<User|null>(null);
   const [privateKey, setPrivateKey] = useState('');
@@ -572,12 +575,10 @@ export default function Home() {
 
       const name = username.trim().toLowerCase();
 
-      const vaultData = await api(
-        `/api/recovery-vault/${encodeURIComponent(name)}`,
-        undefined,
-        'GET',
-        ''
-      );
+      const vaultData = await api('/api/recovery/verify', {
+        username: name,
+        recoveryKey: recoveryKeyInput.trim()
+      }, 'POST', '');
 
       const vault = JSON.parse(vaultData.recoveryVault);
       const recoveryBytes = unb64(recoveryKeyInput.trim());
@@ -609,6 +610,26 @@ export default function Home() {
       Alert.alert('NOVA', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
     } catch (error: any) {
       Alert.alert('Hesap kurtarma', error.message);
+    }
+  };
+
+  const changePassword = async () => {
+    try {
+      await sodium.ready;
+      if (!privateRef.current) throw new Error('Bu cihazda hesap şifreleme anahtarı yok. Güvenlik anahtarıyla hesap kurtarma yapın.');
+      if (passwordChangeNew.length < 12) throw new Error('Yeni şifre en az 12 karakter olmalı.');
+      const passwordVault = await makePasswordVault(unb64(privateRef.current), passwordChangeNew);
+      await api('/api/password/change', {
+        recoveryKey: passwordChangeKey.trim(),
+        newPassword: passwordChangeNew,
+        passwordVault
+      });
+      setPasswordChangeMode(false);
+      setPasswordChangeKey('');
+      setPasswordChangeNew('');
+      Alert.alert('NOVA', 'Şifren değiştirildi. Güvenlik anahtarın değişmedi.');
+    } catch (error: any) {
+      Alert.alert('Şifre değiştirilemedi', error.message);
     }
   };
 
@@ -1122,6 +1143,20 @@ export default function Home() {
     );
   }
 
+  if (passwordChangeMode) {
+    return (
+      <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <Text style={s.logo}>NOVA</Text>
+        <Text style={s.title}>Şifre değiştir</Text>
+        <Text style={s.body}>Şifreni değiştirmek için hesap açılışında üretilen değişmez güvenlik anahtarını doğrula.</Text>
+        <TextInput style={s.input} placeholder="Güvenlik anahtarı" autoCapitalize="none" autoCorrect={false} value={passwordChangeKey} onChangeText={setPasswordChangeKey} />
+        <TextInput style={s.input} placeholder="Yeni şifre (en az 12 karakter)" secureTextEntry value={passwordChangeNew} onChangeText={setPasswordChangeNew} />
+        <Pressable style={s.button} onPress={() => void changePassword()}><Text style={s.buttonText}>Şifreyi değiştir</Text></Pressable>
+        <Pressable onPress={() => setPasswordChangeMode(false)}><Text style={s.note}>İptal</Text></Pressable>
+      </KeyboardAvoidingView>
+    );
+  }
+
   return (
     <KeyboardAvoidingView
       style={s.root}
@@ -1132,9 +1167,10 @@ export default function Home() {
           <Text style={s.logo}>NOVA</Text>
           <Text style={s.small}>@{me.username}</Text>
         </View>
-        <Pressable onPress={logout}>
-          <Text style={s.logout}>Çıkış</Text>
-        </Pressable>
+        <View>
+          <Pressable onPress={() => setPasswordChangeMode(true)}><Text style={s.logout}>Şifre değiştir</Text></Pressable>
+          <Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable>
+        </View>
       </View>
 
       <View style={s.shareRow}>
