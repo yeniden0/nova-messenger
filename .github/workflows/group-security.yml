@@ -34,5 +34,5 @@ jobs:
       - run: npm install
       - name: Check browser JavaScript syntax
         run: |
-          node --input-type=commonjs -e 'const fs=require("node:fs"); const vm=require("node:vm"); const html=fs.readFileSync("index.html","utf8"); const blocks=[...html.matchAll(/<script\\b[^>]*>([\\s\\S]*?)<\\/script>/gi)].map(match=>match[1].trim()).filter(Boolean); if(!blocks.length) throw new Error("No inline scripts found in index.html"); blocks.forEach((source,index)=>new vm.Script(source,{filename:"index.html:inline-script-"+(index+1)})); console.log("Validated "+blocks.length+" inline script block(s).");'
+          node --input-type=commonjs -e 'const fs=require("node:fs"); const vm=require("node:vm"); const html=fs.readFileSync("index.html","utf8"); const blocks=[...html.matchAll(/<script\b[^>]*>([\s\\S]*?)<\/script>/gi)].map(match=>match[1].trim()).filter(Boolean); if(!blocks.length) throw new Error("No inline scripts found in index.html"); blocks.forEach((source,index)=>new vm.Script(source,{filename:"index.html:inline-script-"+(index+1)})); console.log("Validated "+blocks.length+" inline script block(s).");'
       - run: npm run test:integration
