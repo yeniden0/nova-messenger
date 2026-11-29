@@ -121,3 +121,20 @@ A device-specific design cannot promise that an old device's historical messages
 - Keep the current legacy path until measured enrollment coverage and recovery readiness meet an explicit release threshold.
 - Do not apply migrations to production or deploy this design without explicit approval.
 - Do not claim Signal-equivalent security or hardware-backed storage based solely on these changes.
+
+## 9. Implemented first increment (server registry only)
+
+The feature branch now contains the additive Phase A server foundation:
+- `devices.message_public_key`, `message_key_version`, and `message_key_created_at` are added with additive `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` statements.
+- `PUT /api/devices/me/message-key` registers a 32-byte URL-safe Base64 public key for the authenticated device only.
+- Registration is idempotent for the same key. A different key on an already-enrolled device is rejected with HTTP 409; there is no silent replacement/rotation path.
+- `GET /api/users/:username/devices` publishes active, non-pending device IDs and message public keys. Revoked devices and uncompleted pairing requests are excluded.
+- Integration assertions cover successful enrollment, idempotency, overwrite rejection, malformed key rejection, lookup by another authenticated user, and removal from published keys after revocation.
+
+Not implemented yet:
+- Web or mobile generation/storage of a dedicated message key.
+- Device-specific ciphertext envelopes for direct messages.
+- Per-device pending delivery/history/WebSocket routing.
+- Migration of the existing pairing flow to approve a public key without transferring the legacy account private key.
+
+Until those pieces land and are tested together, this endpoint is a registry foundation only. It does not change the existing message encryption path and must not be described as device-specific end-to-end encryption.
