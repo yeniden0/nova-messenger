@@ -1,14 +1,14 @@
 # NOVA encrypted media transport — implementation increment
 
-Status: web-client and server implementation on `feature/media-e2ee-foundation`.
+Status: web and Expo client plus server implementation on `feature/media-e2ee-foundation`.
 This is an incremental MVP transport, not a claim of Signal Protocol parity or an independent security audit.
 
 ## Data flow
 
 1. The browser generates a random 256-bit XChaCha20-Poly1305 key and a fresh 192-bit nonce, and a random attachment UUID.
-2. The browser encrypts the file locally with libsodium XChaCha20-Poly1305 AEAD. The attachment UUID is authenticated as additional authenticated data (AAD), so ciphertext cannot be moved to another attachment identifier without decryption failure.
+2. The client encrypts the file locally with libsodium XChaCha20-Poly1305 AEAD. The attachment UUID is authenticated as additional authenticated data (AAD), so ciphertext cannot be moved to another attachment identifier without decryption failure.
 3. Only the encrypted bytes are uploaded to `POST /api/media/encrypted`. The server stores the opaque bytes in PostgreSQL `BYTEA`; it never receives the media key or plaintext file.
-4. The browser puts the attachment UUID, AES key, IV, MIME type and display filename in a small JSON payload, then seals that payload separately to every active sender and recipient device message public key.
+4. The client puts the attachment UUID, AEAD key, nonce, MIME type and display filename in a small JSON payload, then seals that payload separately to every active sender and recipient device message public key.
 5. `POST /api/messages/device-envelopes` validates complete device coverage and verifies that each attachment belongs to the authenticated sender. Message metadata, device envelopes and attachment links commit in one transaction.
 6. A client obtains the encrypted bytes from `GET /api/media/encrypted/:id`. The API only returns them when the current authenticated device has an envelope for a message linked to that attachment and is a sender or recipient of that message.
 7. The browser decrypts locally using the AES key from its device envelope and the attachment UUID as AAD.
@@ -29,7 +29,7 @@ This is an incremental MVP transport, not a claim of Signal Protocol parity or a
 - XChaCha20-Poly1305 authenticates the encrypted file and its attachment identifier. Web clients retain a read-only compatibility branch for earlier AES-GCM media payloads. The message envelope protects the file key and metadata.
 - The current implementation buffers each file in browser memory and sends one encrypted object; it is not a streaming/resumable upload protocol.
 - PostgreSQL stores media bytes directly. A dedicated object-storage backend, quotas, retention policy, abuse controls and lifecycle cleanup still need production design.
-- This web increment does not implement Expo/React Native media encryption. Group media is not migrated. The legacy media path remains for older clients and must be retired only after mobile and group migration.
+- Web and Expo clients now use the same v2 XChaCha20-Poly1305 media envelope. Earlier AES-GCM v1 media remains readable in the web client only. Group media is not migrated. The legacy media path remains for older clients and must be retired only after mobile and group migration.
 - This architecture still uses sealed-box envelopes and does not provide Double Ratchet, forward secrecy, post-compromise security, or Signal Protocol equivalence.
 - Browser cryptographic operations remain exposed to a compromised same-origin JavaScript context (for example, XSS).
 
