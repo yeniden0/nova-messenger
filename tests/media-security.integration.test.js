@@ -50,7 +50,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         username, password, publicKey: sodium.to_base64(accountKeys.publicKey, sodium.base64_variants.URLSAFE_NO_PADDING),
-        deviceId, deviceName: 'Media test device',
+        deviceId, deviceName: 'CI test device',
         recoveryKey,
         recoveryVault: randomBytes(48).toString('base64'),
         passwordVault: randomBytes(48).toString('base64')
@@ -75,9 +75,9 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     return { status: response.status, body: parsed };
   }
 
-  const sender = await register('sender');
-  const recipient = await register('recipient');
-  const outsider = await register('outsider');
+  const sender = await register('alice');
+  const recipient = await register('bob');
+  const outsider = await register('carol');
 
   await sodium.ready;
   const clearFixture = randomBytes(4096);
