@@ -26,7 +26,7 @@ Bu depoda iki istemci yolu bulunur: kökteki `index.html` Railway servisinin sun
 - WebSocket ile çevrimiçi mesaj bildirimi
 - Çevrimdışı mesajların PostgreSQL'de bekletilmesi ve teslim onayı sonrası silinmesi
 - Sohbet geçmişinin cihazda şifreli saklanması
-- Oturum ve özel anahtarın iOS Keychain / Android Keystore kullanan SecureStore'da saklanması
+- Mobil istemcide oturum ve özel anahtarın Expo SecureStore üzerinden saklanması; web istemcisinde IndexedDB + Web Crypto tabanlı yerel anahtar kasası
 - Kullanıcı profili paylaşım bağlantısı ve `nova://` deep link desteği
 
 ## 1. Sunucuyu Railway'e kurma
@@ -90,7 +90,7 @@ Grup mesajlarının düz metni sunucuya gönderilmez. İstemci, mesajı her akti
 - `POST /api/groups/:id/messages` — her mevcut üye için bir şifreli zarf ister: `{ "envelopes": [{ "username": "uye", "ciphertext": "..." }] }`.
 - `GET /api/groups/:id/messages` — yalnızca istekte bulunan üyenin şifreli zarfını döndürür.
 
-Yeni eklenen üyeler, katılmadan önceki mesajların zarfına erişemez. Üyelikten çıkarılan kullanıcı, sunucu API'si üzerinden yeni grup mesajlarını alamaz; daha önce cihazına indirdiği içeriğin kopyalarını geri almak teknik olarak mümkün değildir. Üye ekleme/çıkarma sonrasında grup anahtarlarını döndürme ve gerçek istemci arayüzü henüz tamamlanmamıştır.
+Yeni eklenen üyeler, katılmadan önceki mesajların zarfına erişemez. Üyelikten çıkarılan kullanıcı, sunucu API'si üzerinden yeni grup mesajlarını alamaz; daha önce cihazına indirdiği içeriğin kopyalarını geri almak teknik olarak mümkün değildir. Üyelik değişikliği sonrasında anahtar dönemi rotasyonu sunucu API'siyle zorunlu kılınır; istemci grup arayüzünün ve gerçek çoklu cihaz akışının ayrıca uçtan uca doğrulanması gerekir.
 
 Bu uç noktalar `feature/whatsapp-parity` dalındadır; canlı veritabanına uygulanmış veya üretime dağıtılmış değildir.
 
@@ -139,4 +139,4 @@ Cihaz eşleştirme için tek kullanımlık, 10 dakika geçerli bir onay akışı
 
 API: `POST /api/devices/pairing`, `GET /api/devices/pairing/pending`, `POST /api/devices/pairing/:id/approve`, `POST /api/devices/pairing/:id/complete`.
 
-Bu commit sunucu tarafı protokol ve entegrasyon testlerini içerir. QR kodla kamera tarama, istemcide cihaz anahtarının güvenli saklanması ve mevcut hesap özel anahtarının bu akışla taşınması henüz web arayüzüne bağlanmadı. Mevcut şifreyle giriş akışı hâlâ hesap özel anahtarını açabildiğinden bu protokol tek başına cihaz bazlı anahtar izolasyonu sağlamaz.
+Web istemcisinde QR kod üretme/tarama (tarayıcı desteklemiyorsa manuel kod), yeni cihazda geçici cihaz anahtarı oluşturma ve mevcut cihazdan hesap özel anahtarını sealed-box zarfıyla aktarma akışı bağlanmıştır. Bu akışın gerçek iki fiziksel cihaz üzerinde testi ayrıca yapılmalıdır. Eşleştirme, hesap özel anahtarını cihaza aktarır; dolayısıyla tek başına cihaz bazlı anahtar izolasyonu sağlamaz.
