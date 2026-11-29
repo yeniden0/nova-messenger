@@ -145,3 +145,6 @@ Web istemcisinde QR kod üretme/tarama (tarayıcı desteklemiyorsa manuel kod), 
 ### Cihaz başına kriptografik kimlik — geçiş tasarımı
 
 Cihaz başına bağımsız mesaj anahtarına geçiş için henüz uygulanmamış, geriye uyumlu tasarım ve test/rollout planı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md). Bu belge mevcut eşleştirme anahtarını mesaj anahtarı olarak yeniden kullanmayı özellikle yasaklar; yeni protokol üretime alınmış değildir.
+
+
+**Cihaz anahtarı geçişi:** İlk sunucu temeli eklendi: cihaz başına ayrı mesaj açık anahtarı kaydı ve etkin cihaz anahtarı sorgulama API'leri. Bu henüz mesajları cihaz bazında şifrelemez; istemci anahtar üretimi ve mesaj başına cihaz zarfları sonraki aşamalardır. Ayrıntı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md).
