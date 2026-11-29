@@ -779,6 +779,8 @@ export default function Home() {
       peerRef.current = null;
       setPeer(null);
       setTarget('');
+      setMessages([]);
+      setDraft('');
 
       let keyState = await api(`/api/groups/${encodeURIComponent(groupId)}/device-keys/current`, undefined, 'GET');
       if (keyState.rotationRequired) {
