@@ -87,7 +87,7 @@ async function handleCallSignal(packet){
  if(s.type==='answer'&&callPc&&callRole==='caller'){await callPc.setRemoteDescription(s.description);for(const c of queuedIce)await callPc.addIceCandidate(c);queuedIce=[];showCall('@'+from+' ile bağlantı kuruluyor…')}
  else if(s.type==='ice'&&s.candidate){if(callPc?.remoteDescription)await callPc.addIceCandidate(s.candidate);else queuedIce.push(s.candidate)}
  else if(s.type==='hangup'||s.type==='decline'){await endVoiceCall(false);showMsg('@'+from+' aramayı sonlandırdı.')}
- else if(s.type==='busy'){await endVoiceCall(false);showMsg('@'+from+' şu anda başka bir aramada.')}
+ else if(s.type==='busy'){await endVoiceCall(false);showMsg('@'+from+' şu anda başka bir aramada.')}else if(s.type==='unavailable'){await endVoiceCall(false);showMsg('@'+from+' şu anda çevrimiçi değil.')}
 }
 $('voiceCall').onclick=async()=>{try{await startVoiceCall()}catch(e){await endVoiceCall(false);showMsg('Sesli arama başlatılamadı: '+e.message,true)}};
 acceptCall.onclick=()=>void acceptVoiceCall();
