@@ -236,6 +236,8 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
   assert.equal(aliceKeyStateAfterNewDevice.body.rotationRequired, true, 'new device invalidates current group key coverage');
   const bobLateState = await api(`/api/groups/${groupId}/device-keys/current`, lateSession.token);
   assert.equal(bobLateState.body.ciphertext, null, 'late device cannot read a group key that predates enrollment');
+  const blockedAfterLateDevice = await api(`/api/groups/${groupId}/device-messages`, alice.token, 'POST', { envelopes: allEnvelopes });
+  assert.equal(blockedAfterLateDevice.status, 409, 'group messages are blocked until the newly enrolled device receives the current group key');
 
   const refreshedAliceDevices = await api(`/api/users/${alice.username}/devices`, alice.token);
   const refreshedBobDevices = await api(`/api/users/${bob.username}/devices`, alice.token);
