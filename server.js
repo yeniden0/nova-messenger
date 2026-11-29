@@ -854,6 +854,9 @@ app.delete('/api/groups/:id/members/:username', auth, asyncRoute(async(req,res)=
       if(admins.rows[0].n<=1){await client.query('ROLLBACK');return res.status(400).json({error:'Son yönetici gruptan ayrılamaz.'});}
     }
     await client.query('DELETE FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,target.rows[0].id]);
+    await client.query('DELETE FROM group_device_key_envelopes WHERE group_id=$1 AND recipient_user_id=$2',[req.params.id,target.rows[0].id]);
+    await client.query(`DELETE FROM group_device_message_envelopes
+      WHERE recipient_user_id=$2 AND message_id IN (SELECT id FROM group_messages WHERE group_id=$1)`,[req.params.id,target.rows[0].id]);
     await client.query('UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE WHERE id=$1',[req.params.id]);
     await client.query('COMMIT');
     res.json({ok:true});
