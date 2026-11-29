@@ -257,31 +257,25 @@ export default function Home() {
   const receivePacket = useCallback(async (packet: any) => {
     try {
       const current = meRef.current;
-      const secret = privateRef.current;
+      if (!current || typeof packet.id !== 'string') return;
 
-      if (!current || !secret || typeof packet.id !== 'string') return;
+      const text = await decryptMessagePacket(packet);
+      const conversation = packet.mine ? packet.to : packet.from;
+      if (!conversation) throw new Error('Mesajın sohbet bilgisi eksik.');
 
-      const clear = sodium.crypto_box_seal_open(
-        unb64(packet.ciphertext),
-        unb64(current.publicKey),
-        unb64(secret)
-      );
-
-      if (!clear) throw new Error('Şifre çözme başarısız.');
-
-      const text = sodium.to_string(clear);
-
-      await saveMessage(packet.from, {
+      await saveMessage(conversation, {
         id: packet.id,
         text,
-        mine: false,
+        mine: !!packet.mine,
         createdAt: packet.createdAt
       });
 
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'ack', id: packet.id }));
-      } else {
-        await api(`/api/messages/${packet.id}`, undefined, 'DELETE');
+      if (!packet.mine) {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'ack', id: packet.id }));
+        } else {
+          await api(`/api/messages/${packet.id}/ack`, {}, 'POST');
+        }
       }
     } catch (error: any) {
       console.warn('NOVA incoming message:', error?.message || error);
@@ -353,6 +347,7 @@ export default function Home() {
         if (!key || !active) return;
 
         await storeSession(savedToken, user, key);
+        await ensureDeviceMessageKey();
         connectSocket(savedToken);
       } catch {
         await SecureStore.deleteItemAsync('nova_token');
@@ -384,15 +379,21 @@ export default function Home() {
         cipher: b64(sodium.crypto_secretbox_easy(kp.privateKey, nonce, recoveryBytes))
       });
 
+      const deviceId = await getDeviceId();
+      const passwordVault = await makePasswordVault(kp.privateKey, password);
       const result = await api('/api/register', {
         username: username.trim().toLowerCase(),
         password,
         publicKey: b64(kp.publicKey),
+        deviceId,
+        deviceName: getDeviceName(),
         recoveryKey,
-        recoveryVault
+        recoveryVault,
+        passwordVault
       }, 'POST', '');
 
       await storeSession(result.token, result.user, b64(kp.privateKey));
+      await ensureDeviceMessageKey();
       setRecoveryShown(recoveryKey);
       connectSocket(result.token);
     } catch (error: any) {
@@ -404,22 +405,35 @@ export default function Home() {
     try {
       await sodium.ready;
 
+      const deviceId = await getDeviceId();
       const result = await api('/api/login', {
         username: username.trim().toLowerCase(),
-        password
+        password,
+        deviceId,
+        deviceName: getDeviceName()
       }, 'POST', '');
 
-      const secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
-
+      let secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
+      if (!secret && result.passwordVault) {
+        try {
+          secret = b64(await openPasswordVault(result.passwordVault, password));
+        } catch {
+          Alert.alert(
+            'Kurtarma anahtarı gerekli',
+            'Bu hesap eski parola kasası biçimini kullanıyor. Kurtarma sekmesinde kurtarma anahtarınızla bu cihazı açın.',
+            [{ text: 'Kurtarma ekranı', onPress: () => setScreen('recover') }]
+          );
+          return;
+        }
+      }
       if (!secret) {
-        Alert.alert(
-          'Özel anahtar bulunamadı',
-          'Bu cihazda hesabın şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınla bu cihazı tanıt.'
-        );
+        Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda hesap anahtarı yok. Kurtarma anahtarınızla devam edin.');
+        setScreen('recover');
         return;
       }
 
       await storeSession(result.token, result.user, secret);
+      await ensureDeviceMessageKey();
       connectSocket(result.token);
     } catch (error: any) {
       Alert.alert('NOVA', error.message);
@@ -450,13 +464,16 @@ export default function Home() {
 
       if (!privateBytes) throw new Error('Kurtarma anahtarı yanlış.');
 
+      const passwordVault = await makePasswordVault(privateBytes, newPassword);
       const result = await api('/api/recover', {
         username: name,
         recoveryKey: recoveryKeyInput.trim(),
-        newPassword
+        newPassword,
+        passwordVault
       }, 'POST', '');
 
       await storeSession(result.token, result.user, b64(privateBytes));
+      await ensureDeviceMessageKey();
       connectSocket(result.token);
       setScreen('login');
 
@@ -486,6 +503,20 @@ export default function Home() {
       setTarget(user.username);
 
       await loadHistory(user.username);
+      const remote = await api(`/api/conversations/${encodeURIComponent(user.username)}/messages`, undefined, 'GET');
+      for (const item of remote.messages || []) {
+        try {
+          const text = await decryptMessagePacket(item);
+          await saveMessage(user.username, {
+            id: item.id,
+            text,
+            mine: !!item.mine,
+            createdAt: item.createdAt
+          });
+        } catch (error: any) {
+          console.warn('NOVA history item:', error?.message || error);
+        }
+      }
       await syncPending();
     } catch (error: any) {
       Alert.alert('NOVA', error.message);
@@ -540,14 +571,27 @@ export default function Home() {
 
       if (!currentPeer || !current || !text) return;
 
-      const encrypted = sodium.crypto_box_seal(
-        sodium.from_string(text),
-        unb64(currentPeer.publicKey)
-      );
-
-      const result = await api('/api/messages', {
+      await ensureDeviceMessageKey();
+      const [recipientDevices, senderDevices] = await Promise.all([
+        api(`/api/users/${encodeURIComponent(currentPeer.username)}/devices`, undefined, 'GET'),
+        api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET')
+      ]);
+      if ([...(recipientDevices.devices || []), ...(senderDevices.devices || [])].some((device: any) => !device.publicKey)) {
+        throw new Error('Gönderenin veya alıcının etkin cihazlarından birinde mesaj anahtarı yok.');
+      }
+      const plain = sodium.from_string(text);
+      const recipientEnvelopes = recipientDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const senderEnvelopes = senderDevices.devices.map((device: any) => ({
+        deviceId: device.id,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+      }));
+      const result = await api('/api/messages/device-envelopes', {
         to: currentPeer.username,
-        ciphertext: b64(encrypted)
+        recipientEnvelopes,
+        senderEnvelopes
       });
 
       await saveMessage(currentPeer.username, {
