@@ -555,6 +555,7 @@ app.post('/api/messages/device-envelopes', auth, asyncRoute(async (req, res) => 
 app.post('/api/media/encrypted', auth, asyncRoute(async (req, res) => {
   if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
   const data = z.object({
+    id: z.string().uuid(),
     ciphertext: z.string().min(24).max(9800000),
     mimeType: z.string().trim().min(3).max(120)
   }).parse(req.body);
@@ -568,7 +569,7 @@ app.post('/api/media/encrypted', auth, asyncRoute(async (req, res) => {
       encryptedBytes.toString('base64') !== data.ciphertext) {
     return res.status(413).json({ error: 'Şifreli dosya boyutu veya Base64 biçimi geçersiz.' });
   }
-  const id = randomUUID();
+  const id = data.id;
   await db.query(
     'INSERT INTO encrypted_attachments(id,uploader_id,ciphertext,mime_type,byte_size) VALUES($1,$2,$3,$4,$5)',
     [id, req.user.id, encryptedBytes, data.mimeType, encryptedBytes.length]
