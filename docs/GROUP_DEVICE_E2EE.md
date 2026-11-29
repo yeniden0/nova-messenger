@@ -15,7 +15,7 @@ Status: implemented in the `feature/group-device-e2ee` branch for web and Expo c
 
 ## Migration and compatibility
 
-- Existing groups start in legacy mode. When an admin first opens a group in the updated web client, the client creates the first device-key epoch.
+- Existing groups start in legacy mode. When an admin first opens a group in the updated web or Expo client, the client creates the first device-key epoch.
 - Existing legacy group messages and group-key envelopes remain readable through compatibility branches in the new device endpoints.
 - Messages created after device-mode migration are available only to devices that were active and received an envelope at send time. A later-added device does not gain historical device-envelope access automatically.
 - Once device encryption is enabled for a group, the old group-key and group-message APIs return HTTP 426 to prevent downgrade.
@@ -35,7 +35,7 @@ Status: implemented in the `feature/group-device-e2ee` branch for web and Expo c
 
 - This is sealed-box group key distribution, not Signal Sender Keys or a Double Ratchet group protocol.
 - Web and Expo group media use the device-encrypted group message path and the opaque encrypted attachment store.
-- Expo native group UI and native group crypto are not implemented.
-- A compromised web origin can still invoke browser-held keys.
+- Expo native group UI and crypto are implemented, but still require physical iOS/Android verification.
+- A compromised web origin can still invoke browser-held keys; a compromised native device can access keys available to that device.
 - Device key verification, identity transparency, forward secrecy and post-compromise security are not provided.
 - Physical multi-device tests and independent cryptographic review are required before production rollout.
