@@ -637,6 +637,154 @@ export default function Home() {
     }
   };
 
+  const loadGroups = async () => {
+    try {
+      const result = await api('/api/groups', undefined, 'GET');
+      setGroups(result.groups || []);
+    } catch (error: any) {
+      console.warn('NOVA group list:', error?.message || error);
+    }
+  };
+
+  const getDeviceMessageKeyPair = async () => {
+    const deviceId = await getDeviceId();
+    const publicKey = await SecureStore.getItemAsync(`nova_message_public_${deviceId}`);
+    const privateKeyValue = await SecureStore.getItemAsync(`nova_message_private_${deviceId}`);
+    if (!publicKey || !privateKeyValue) throw new Error('Cihaz mesaj anahtarı hazır değil.');
+    return { publicKey, privateKey: unb64(privateKeyValue) };
+  };
+
+  const getGroupEpochKey = async (groupId: string, epoch: number) => {
+    const cacheKey = `${groupId}:${epoch}`;
+    const cached = groupKeyCache.current.get(cacheKey);
+    if (cached) return cached;
+    const wrapped = await api(`/api/groups/${encodeURIComponent(groupId)}/device-keys/${epoch}`, undefined, 'GET');
+    const device = await getDeviceMessageKeyPair();
+    const raw = sodium.crypto_box_seal_open(unb64(wrapped.ciphertext), unb64(device.publicKey), device.privateKey);
+    if (!raw || raw.length !== sodium.crypto_secretbox_KEYBYTES) throw new Error('Grup anahtarı açılamadı.');
+    groupKeyCache.current.set(cacheKey, raw);
+    return raw;
+  };
+
+  const rotateGroupKey = async (groupId: string, currentEpoch: number) => {
+    await ensureDeviceMessageKey();
+    const roster = await api(`/api/groups/${encodeURIComponent(groupId)}/devices`, undefined, 'GET');
+    const devices = roster.devices || [];
+    if (!devices.length || devices.some((device: any) => !device.deviceId || !device.publicKey)) {
+      throw new Error('Her grup üyesinin etkin cihaz mesaj anahtarını kaydetmesi gerekiyor.');
+    }
+    const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES) as Uint8Array;
+    const envelopes = devices.map((device: any) => ({
+      deviceId: device.deviceId,
+      ciphertext: b64(sodium.crypto_box_seal(key, unb64(device.publicKey)))
+    }));
+    const epoch = currentEpoch + 1;
+    await api(`/api/groups/${encodeURIComponent(groupId)}/device-keys`, { epoch, envelopes });
+    groupKeyCache.current.set(`${groupId}:${epoch}`, key);
+    return { key, epoch };
+  };
+
+  const decryptGroupPacket = async (packet: any) => {
+    const device = await getDeviceMessageKeyPair();
+    const wrapped = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(device.publicKey), device.privateKey);
+    if (!wrapped) throw new Error('Grup mesaj zarfı açılamadı.');
+    const payload = JSON.parse(sodium.to_string(wrapped));
+    if (payload.v !== 2 || payload.epoch !== packet.keyEpoch) throw new Error('Grup mesajı anahtar dönemi uyuşmuyor.');
+    const key = await getGroupEpochKey(packet.groupId, packet.keyEpoch);
+    const clear = sodium.crypto_secretbox_open_easy(unb64(payload.ciphertext), unb64(payload.nonce), key);
+    if (!clear) throw new Error('Grup mesajı çözülemedi.');
+    return sodium.to_string(clear);
+  };
+
+  const openGroup = async (group: Group) => {
+    try {
+      const detail = await api(`/api/groups/${encodeURIComponent(group.id)}`, undefined, 'GET');
+      const currentGroup: Group = { ...group, role: detail.group.role || group.role };
+      activeGroupRef.current = currentGroup;
+      setActiveGroup(currentGroup);
+      peerRef.current = null;
+      setPeer(null);
+      setTarget('');
+      await loadHistory(`group_${group.id}`);
+
+      const keyState = await api(`/api/groups/${encodeURIComponent(group.id)}/device-keys/current`, undefined, 'GET');
+      if (keyState.rotationRequired) {
+        if (currentGroup.role !== 'admin') throw new Error('Grup yöneticisinin yeni grup anahtarını dağıtması bekleniyor.');
+        const rotated = await rotateGroupKey(group.id, keyState.keyEpoch);
+        activeGroupEpochRef.current = rotated.epoch;
+      } else {
+        await getGroupEpochKey(group.id, keyState.keyEpoch);
+        activeGroupEpochRef.current = keyState.keyEpoch;
+      }
+
+      const history = await api(`/api/groups/${encodeURIComponent(group.id)}/device-messages`, undefined, 'GET');
+      for (const item of history.messages || []) {
+        try {
+          const text = await decryptGroupPacket({ ...item, groupId: group.id });
+          await saveMessage(`group_${group.id}`, {
+            id: item.id,
+            text,
+            mine: item.sender === meRef.current?.username,
+            sender: item.sender,
+            keyEpoch: item.keyEpoch,
+            createdAt: item.createdAt
+          });
+        } catch (error: any) {
+          console.warn('NOVA group history:', error?.message || error);
+        }
+      }
+      await api(`/api/groups/${encodeURIComponent(group.id)}/device-read`, {}, 'POST');
+    } catch (error: any) {
+      Alert.alert('Grup açılamadı', error.message);
+    }
+  };
+
+  const createGroup = async () => {
+    try {
+      const name = groupName.trim();
+      const members = groupMembers.split(',').map(value => value.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+      if (!name) throw new Error('Grup adı gerekli.');
+      const created = await api('/api/groups', { name, members });
+      setGroupName('');
+      setGroupMembers('');
+      await loadGroups();
+      const group = (await api(`/api/groups/${encodeURIComponent(created.id)}`, undefined, 'GET')).group;
+      await openGroup({ id: created.id, name: group.name, role: group.role, memberCount: group.memberCount });
+    } catch (error: any) {
+      Alert.alert('Grup oluşturulamadı', error.message);
+    }
+  };
+
+  const sendGroupText = async (text: string) => {
+    const group = activeGroupRef.current;
+    if (!group) throw new Error('Önce grup açın.');
+    const epoch = activeGroupEpochRef.current;
+    const key = await getGroupEpochKey(group.id, epoch);
+    const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+    const encrypted = sodium.crypto_secretbox_easy(sodium.from_string(text), nonce, key);
+    const payload = JSON.stringify({ v: 2, epoch, nonce: b64(nonce), ciphertext: b64(encrypted) });
+    const roster = await api(`/api/groups/${encodeURIComponent(group.id)}/devices`, undefined, 'GET');
+    const devices = roster.devices || [];
+    if (!devices.length || devices.some((device: any) => !device.deviceId || !device.publicKey)) {
+      throw new Error('Her grup üyesinin etkin cihaz mesaj anahtarı olmalıdır.');
+    }
+    const plain = sodium.from_string(payload);
+    const envelopes = devices.map((device: any) => ({
+      deviceId: device.deviceId,
+      ciphertext: b64(sodium.crypto_box_seal(plain, unb64(device.publicKey)))
+    }));
+    const result = await api(`/api/groups/${encodeURIComponent(group.id)}/device-messages`, { envelopes });
+    await saveMessage(`group_${group.id}`, {
+      id: result.id,
+      text,
+      mine: true,
+      sender: meRef.current?.username,
+      keyEpoch: result.keyEpoch,
+      createdAt: result.createdAt
+    });
+    setDraft('');
+  };
+
   useEffect(() => {
     const acceptLink = (rawUrl: string) => {
       try {
