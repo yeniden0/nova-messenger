@@ -53,8 +53,9 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
         passwordVault: randomBytes(48).toString('base64')
       })
     });
-    assert.equal(response.status, 201);
-    const body = await response.json();
+    const responseBody = await response.json().catch(() => ({}));
+    assert.equal(response.status, 201, JSON.stringify(responseBody));
+    const body = responseBody;
     const token = body.token;
     const key = randomBytes(32).toString('base64url');
     const enrolled = await api('/api/devices/me/message-key', token, 'PUT', { publicKey: key });
