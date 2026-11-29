@@ -1018,6 +1018,7 @@ export default function Home() {
     peerRef.current = null;
     activeGroupRef.current = null;
     activeGroupEpochRef.current = 0;
+    for (const key of groupKeyCache.current.values()) sodium.memzero(key);
     groupKeyCache.current.clear();
 
     setToken('');
