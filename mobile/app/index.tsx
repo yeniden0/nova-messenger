@@ -1091,6 +1091,7 @@ export default function Home() {
     privateRef.current = '';
     peerRef.current = null;
     activeGroupRef.current = null;
+    for (const key of groupKeyCacheRef.current.values()) sodium.memzero(key);
     groupKeyCacheRef.current.clear();
 
     setToken('');
