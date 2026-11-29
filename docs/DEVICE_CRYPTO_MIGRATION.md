@@ -143,3 +143,22 @@ Until those pieces land and are tested together, this endpoint is a registry fou
 ### Web client enrollment increment
 
 The browser client now generates a separate libsodium `crypto_box` key pair after session entry, stores the private key encrypted in IndexedDB using the existing non-extractable Web Crypto wrapping key, stores the public key locally, and registers it through `PUT /api/devices/me/message-key`. The private key is not sent to the server. If local public/private key state is incomplete, the client fails closed for enrollment rather than silently generating a replacement key. This remains browser-only; the Expo mobile client is not yet enrolled. The message send/receive path still uses the legacy account key until per-device envelopes are implemented.
+
+
+## 10. Implemented direct-message envelope increment
+
+The feature branch now also implements the first end-to-end server/client path for device envelopes:
+- `message_device_envelopes` stores one ciphertext envelope per active sender/recipient device. The migration is additive and the table is created after `messages`.
+- `POST /api/messages/device-envelopes` validates the complete active device set for both parties, rejects missing keys, duplicate IDs, foreign IDs and incomplete envelope coverage, then inserts the message and all envelopes in one transaction.
+- The browser client encrypts the same message separately to every registered recipient device public key and every sender device public key. Its own device private key stays in the browser vault; only public keys and ciphertexts are sent to the server.
+- Conversation history, latest-conversation previews and pending delivery select only the envelope addressed to the authenticated device. Legacy messages continue through the old account-key path.
+- Delivery acknowledgement is tracked per recipient device. A message is marked delivered only after all envelope rows for the recipient have acknowledged. Revoking a device removes its stored envelopes and its published key.
+- Integration tests cover multi-device sender/recipient envelope coverage, rejection when any active device has no key, per-device history and pending retrieval, and delivery waiting for every recipient device.
+
+### Remaining limitations
+
+- The native Expo mobile client has not yet been updated to generate, store or use device message keys. Until it is, a user with an active mobile device lacking a key cannot send through the new device-envelope path; the server rejects the send rather than silently omitting that device.
+- New devices do not automatically receive historical device-envelope messages created before they enrolled. No server-side re-encryption or plaintext backup is provided.
+- The old pairing protocol still transfers the shared account private key for legacy-message compatibility. Device message keys are distinct, but this does not yet give full account-key isolation.
+- The protocol uses libsodium sealed boxes; it is not Signal Protocol and has no Double Ratchet or forward secrecy.
+- Real two-physical-device browser/mobile tests and independent security review remain required.
