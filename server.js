@@ -653,6 +653,7 @@ app.delete('/api/media/encrypted/:id', auth, asyncRoute(async (req, res) => {
     DELETE FROM encrypted_attachments a
     WHERE a.id=$1 AND a.uploader_id=$2
       AND NOT EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.attachment_id=a.id)
+      AND NOT EXISTS (SELECT 1 FROM group_message_attachments gma WHERE gma.attachment_id=a.id)
     RETURNING a.id
   `, [attachmentId, req.user.id]);
   if (!removed.rowCount) return res.status(404).json({ error: 'Silinebilecek sahipsiz medya bulunamadı.' });
