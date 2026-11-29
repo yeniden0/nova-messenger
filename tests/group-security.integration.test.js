@@ -156,6 +156,37 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const revokedKeyEnroll = await api('/api/devices/me/message-key',secondDeviceSession.token,'PUT',{publicKey:secondDeviceMessageKey});
   assert.equal(revokedKeyEnroll.status,401,'revoked device cannot enroll or update a message key');
 
+  const bobMessageKey = randomBytes(32).toString('base64url');
+  const bobKeyEnroll = await api('/api/devices/me/message-key',bob.token,'PUT',{publicKey:bobMessageKey});
+  assert.equal(bobKeyEnroll.status,200,'recipient device enrolls its own message key');
+  const incompleteEnvelopeSet = await api('/api/messages/device-envelopes',alice.token,'POST',{
+    to:bob.username,
+    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')}],
+    senderEnvelopes:[]
+  });
+  assert.equal(incompleteEnvelopeSet.status,400,'empty sender envelope set is rejected by schema');
+  const completeEnvelopeSet = await api('/api/messages/device-envelopes',alice.token,'POST',{
+    to:bob.username,
+    recipientEnvelopes:[{deviceId:bob.deviceId,ciphertext:randomBytes(64).toString('base64')}],
+    senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')}]
+  });
+  assert.equal(completeEnvelopeSet.status,201,'complete per-device envelope set is accepted');
+  assert.equal(completeEnvelopeSet.body.deviceEnvelope,true);
+  const bobHistory = await api(`/api/conversations/${alice.username}/messages`,bob.token);
+  const bobDeviceMessage = bobHistory.body.messages.find(message=>message.id===completeEnvelopeSet.body.id);
+  assert.equal(bobDeviceMessage.ciphertext.length>40,true,'recipient history returns ciphertext for its own device');
+  const aliceHistory = await api(`/api/conversations/${bob.username}/messages`,alice.token);
+  const aliceDeviceMessage = aliceHistory.body.messages.find(message=>message.id===completeEnvelopeSet.body.id);
+  assert.equal(aliceDeviceMessage.ciphertext.length>40,true,'sender history returns its own device envelope');
+  const pendingBob = await api('/api/messages/pending',bob.token);
+  assert.equal(pendingBob.body.messages.some(message=>message.id===completeEnvelopeSet.body.id && message.deviceEnvelope),true,'pending delivery returns the current device envelope');
+  const wrongDeviceEnvelope = await api('/api/messages/device-envelopes',alice.token,'POST',{
+    to:bob.username,
+    recipientEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')}],
+    senderEnvelopes:[{deviceId:alice.deviceId,ciphertext:randomBytes(64).toString('base64')}]
+  });
+  assert.equal(wrongDeviceEnvelope.status,409,'foreign or incomplete recipient device envelope set is rejected');
+
   const created = await api('/api/groups', alice.token, 'POST', {
     name: 'Security test group', members: [bob.username]
   });
