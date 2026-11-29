@@ -74,6 +74,9 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
     deviceId:pairedDeviceId,deviceName:'QR paired device',devicePublicKey:randomBytes(48).toString('base64')
   });
   assert.equal(pairingStart.status,201,'authenticated device can create a pairing request');
+  const pendingPairings=await api('/api/devices/pairing/pending',alice.token);
+  assert.equal(pendingPairings.status,200);
+  assert.equal(pendingPairings.body.requests.some(item=>item.id===pairedDeviceId),true,'account owner can see pending device pairing');
   const pairingApproval=await api(`/api/devices/pairing/${pairedDeviceId}/approve`,alice.token,'POST',{
     envelope:randomBytes(64).toString('base64')
   });
