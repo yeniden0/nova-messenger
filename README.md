@@ -2,6 +2,21 @@
 
 NOVA; telefon numarası ve e-posta olmadan, kullanıcı adı ve parola ile çalışan bir mesajlaşma MVP'sidir. Mobil istemci Expo / React Native, sunucu Node.js / Express / WebSocket ve PostgreSQL kullanır.
 
+
+## Güncel depo ve güvenlik durumu (2026-11-29)
+
+Bu depoda iki istemci yolu bulunur: kökteki `index.html` Railway servisinin sunduğu tarayıcı arayüzüdür; `mobile/index.tsx` ise Expo / React Native istemci kodudur. Kök `package.json` ve `server.js` sunucu çalışma alanıdır. Bu nedenle kök sunucu paketini kurmak tek başına iOS/Android uygulaması derlemez. Mobil istemci için ayrıca Expo yapılandırması ve mobil bağımlılıkları gerekir.
+
+**Üretim ve geliştirme ayrımı:** `feature/whatsapp-parity` dalındaki geliştirmeler PR #2 üzerinden incelenir. Bu dalın testlerinin başarılı olması, değişikliklerin üretime alındığı anlamına gelmez. Canlı Railway sürümü ayrı bir dağıtımdır; PR birleştirilmeden ve dağıtım yapılmadan canlı sistemin özellikleri değişmez.
+
+**Tarayıcı anahtar kasası:** Web istemcisi hesap özel anahtarını IndexedDB içinde, dışa aktarılamayan Web Crypto AES-GCM anahtarıyla şifrelenmiş biçimde saklar. Bu, özel anahtarın doğrudan `localStorage` içinde düz metin tutulmasına göre daha iyi bir yerel saklama katmanıdır; ancak işletim sistemi güvenli donanım kasası (Secure Enclave / Android Keystore) garantisi değildir. Aynı sayfada çalışan kötü amaçlı JavaScript/XSS, uygulamanın anahtarı kullanmasını sağlayabilir. Web oturum belirteci ayrıca `localStorage` içinde tutulur.
+
+**Çoklu cihazın mevcut kriptografik sınırı:** Cihaz oturumları ayrı ayrı listelenip iptal edilebilir ve eşleştirme sırasında hesap özel anahtarı yeni cihaza hedef cihazın açık anahtarına şifrelenerek aktarılır. Buna rağmen mesajlaşma kimliği cihaz başına ayrıştırılmış değildir: cihazlar aynı hesap özel anahtarını kullanır. Dolayısıyla bu uygulama, cihaz başına bağımsız kimlik anahtarı veya cihaz bazlı mesaj şifreleme zarfı sunduğunu iddia etmez.
+
+**Mesajlaşma protokolünün sınırı:** Bire bir ve grup şifrelemesinde libsodium sealed-box / secretbox yapı taşları kullanılır. Bu, Signal Protocol veya MLS uygulaması değildir; Double Ratchet, cihazlar arası anahtar doğrulama, ileriye dönük gizlilik (forward secrecy) ve bağımsız kriptografik denetim iddiası yoktur. Kullanıcıların uç cihazları ele geçirilirse cihazda açılabilen içerik de risk altındadır.
+
+**Son doğrulama:** 2026-11-29 tarihinde `feature/whatsapp-parity` dalındaki `35543f0` commit'i için iki GitHub Actions çalışması, önceki sunucu düzeltmesi `b7128a8` için de iki çalışma başarılı tamamlandı. Bu sonuç CI testlerinin başarılı olduğunu gösterir; gerçek iOS/Android cihaz testi, harici güvenlik denetimi veya üretim dağıtımı anlamına gelmez.
+
 ## Bu pakette bulunanlar
 
 - Kullanıcı adı ve parola ile hesap oluşturma / giriş
