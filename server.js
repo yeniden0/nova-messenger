@@ -77,10 +77,13 @@ async function init() {
       ciphertext TEXT NOT NULL,
       sender_ciphertext TEXT,
       delivered_at TIMESTAMPTZ,
+      read_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_ciphertext TEXT;
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS messages_unread_idx ON messages(recipient_id, read_at) WHERE read_at IS NULL;
     CREATE INDEX IF NOT EXISTS messages_recipient_idx ON messages(recipient_id, created_at);
     CREATE INDEX IF NOT EXISTS messages_sender_idx ON messages(sender_id, created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
@@ -218,7 +221,7 @@ app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
      ) latest ON true
      LEFT JOIN LATERAL (
        SELECT count(*) AS count FROM messages
-       WHERE sender_id=peers.peer_id AND recipient_id=$1 AND delivered_at IS NULL
+       WHERE sender_id=peers.peer_id AND recipient_id=$1 AND read_at IS NULL
      ) unread ON true
      ORDER BY latest.created_at DESC LIMIT 100`, [req.user.id]
   );
@@ -232,7 +235,7 @@ app.get('/api/conversations/:username/messages', auth, asyncRoute(async (req, re
     `SELECT m.id, CASE WHEN m.sender_id=$1 THEN m.sender_ciphertext ELSE m.ciphertext END AS ciphertext,
             CASE WHEN m.sender_id=$1 THEN true ELSE false END AS mine,
             CASE WHEN m.sender_id=$1 THEN $2 ELSE $3 END AS "from",
-            m.created_at AS "createdAt"
+            m.created_at AS "createdAt", m.delivered_at AS "deliveredAt", m.read_at AS "readAt"
      FROM messages m
      WHERE (m.sender_id=$1 AND m.recipient_id=$4) OR (m.sender_id=$4 AND m.recipient_id=$1)
      ORDER BY m.created_at DESC LIMIT 200`,
@@ -267,6 +270,24 @@ app.post('/api/messages', auth, asyncRoute(async (req, res) => {
 app.post('/api/messages/:id/ack', auth, asyncRoute(async (req, res) => {
   await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
+}));
+
+// Read receipts: only the recipient can mark their incoming messages as read.
+app.post('/api/conversations/:username/read', auth, asyncRoute(async (req, res) => {
+  const username = usernameSchema.parse(req.params.username).toLowerCase();
+  const peer = await db.query('SELECT id FROM users WHERE username=$1', [username]);
+  if (!peer.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+  const updated = await db.query(
+    `UPDATE messages SET delivered_at=COALESCE(delivered_at,now()), read_at=COALESCE(read_at,now())
+     WHERE sender_id=$1 AND recipient_id=$2 AND read_at IS NULL
+     RETURNING id, read_at AS "readAt"`,
+    [peer.rows[0].id, req.user.id]
+  );
+  const senderSocket = sockets.get(peer.rows[0].id);
+  if (senderSocket?.readyState === WebSocket.OPEN && updated.rowCount) {
+    try { senderSocket.send(JSON.stringify({ type: 'read_receipt', by: req.user.username, messages: updated.rows })); } catch {}
+  }
+  res.json({ ok: true, count: updated.rowCount, messages: updated.rows });
 }));
 
 // Public profile link: browser fallback that opens the installed mobile app.
