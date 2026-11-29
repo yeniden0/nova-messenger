@@ -87,6 +87,7 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
 
   const alice = await register('ga');
   const bob = await register('gb');
+  const charlie = await register('gc');
   const created = await api('/api/groups', alice.token, 'POST', {
     name: 'Device encryption test',
     members: [bob.username]
@@ -319,4 +320,10 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
   const lateCurrent = await api(`/api/groups/${groupId}/device-keys/current`, lateSession.token);
   assert.equal(lateCurrent.body.rotationRequired, false);
   assert.deepEqual(Buffer.from(openSealed(lateCurrent.body.ciphertext, lateDevicePair)), Buffer.from(nextGroupKey));
+  const addedMember = await api(`/api/groups/${groupId}/members`, alice.token, 'POST', {
+    username: charlie.username
+  });
+  assert.equal(addedMember.status, 201, 'admin can add a member after device encryption migration');
+  const afterMemberAddition = await api(`/api/groups/${groupId}/device-keys/current`, alice.token);
+  assert.equal(afterMemberAddition.body.rotationRequired, true, 'adding a group member requires another group key rotation');
 });
