@@ -69,6 +69,22 @@ test('NOVA group authorization and membership invariants', { skip: !databaseUrl 
   const bob = await register('bob');
   const outsider = await register('out');
 
+  const aliceMessageKey = randomBytes(32).toString('base64url');
+  const enrolled = await api('/api/devices/me/message-key', alice.token, 'PUT', { publicKey: aliceMessageKey });
+  assert.equal(enrolled.status, 200, 'current device can enroll a distinct message public key');
+  assert.equal(enrolled.body.key.publicKey, aliceMessageKey);
+  const idempotentEnroll = await api('/api/devices/me/message-key', alice.token, 'PUT', { publicKey: aliceMessageKey });
+  assert.equal(idempotentEnroll.status, 200, 'same device key enrollment is idempotent');
+  const overwriteAttempt = await api('/api/devices/me/message-key', alice.token, 'PUT', { publicKey: randomBytes(32).toString('base64url') });
+  assert.equal(overwriteAttempt.status, 409, 'device key cannot be silently replaced');
+  const aliceKeysFromBob = await api(`/api/users/${alice.username}/devices`, bob.token);
+  assert.equal(aliceKeysFromBob.status, 200, 'authenticated users can retrieve recipient device public keys');
+  assert.equal(aliceKeysFromBob.body.devices.some(device => device.publicKey === aliceMessageKey), true);
+  const missingUserKeys = await api('/api/users/no_such_nova_user/devices', bob.token);
+  assert.equal(missingUserKeys.status, 404, 'unknown account device lookup is rejected');
+  const invalidKey = await api('/api/devices/me/message-key', bob.token, 'PUT', { publicKey: 'not-a-32-byte-public-key' });
+  assert.equal(invalidKey.status, 400, 'malformed device public keys are rejected');
+
   const pairedDeviceId=randomUUID();
   const pairingStart=await api('/api/devices/pairing',alice.token,'POST',{
     deviceId:pairedDeviceId,deviceName:'QR paired device',devicePublicKey:randomBytes(48).toString('base64')
