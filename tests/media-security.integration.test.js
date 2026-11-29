@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const sodium = require('libsodium-wrappers-sumo');
+const sodium = require('libsodium-wrappers');
 
 const databaseUrl = process.env.NOVA_TEST_DATABASE_URL;
 
