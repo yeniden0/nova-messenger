@@ -88,3 +88,16 @@ NOVA_TEST_DATABASE_URL="postgresql://..." npm run test:integration
 ```
 
 Test sunucuyu ayrı bir yerel portta başlatır ve şu kontrolleri yapar: grup üyesi olmayanın mesaj gönderememesi/okuyamaması, yinelenen alıcı zarfının reddedilmesi, geçerli üyelerin mesaj gönderebilmesi ve son yöneticinin kendi rolünü düşürememesi. `NOVA_TEST_DATABASE_URL` tanımlı değilse Node test runner testi atlar. Bu testin kaynak kodda bulunması, testin gerçek PostgreSQL üzerinde çalıştırıldığı anlamına gelmez.
+
+### Grup anahtar dönemleri (epoch)
+
+Grup sohbetlerinde üyelik değişikliği artık yeni bir anahtar dönemi gerektirir. Sunucu `chat_groups.key_epoch` ve `key_rotation_required` alanlarıyla durumu izler; her grup üyesi için ayrı şifreli anahtar zarfı `group_key_envelopes` tablosunda tutulur.
+
+- Grup oluşturulduğunda ilk anahtar dağıtımı yapılana kadar mesaj gönderimi kapalıdır.
+- Üye ekleme/çıkarma işlemi anahtar rotasyonunu zorunlu kılar; rotasyon tamamlanana kadar yeni mesajlar reddedilir.
+- Yönetici, güncel üyelerin her biri için bir sealed-box anahtar zarfı gönderir. Sunucu zarfın içeriğini okuyamaz.
+- Grup mesajı önce dönem anahtarıyla secretbox kullanılarak şifrelenir; şifreli paket de her üyeye sealed-box ile teslim edilir.
+- Mesajlar hangi anahtar dönemiyle şifrelendiğini taşır. Kullanıcı yalnızca kendisi için saklanmış dönem anahtar zarflarını alabilir.
+- Eski dönem zarfları yeni katılanlara verilmez. Gruptan çıkarılan kullanıcı artık sunucudan eski dönem anahtarı alamaz; ancak daha önce cihazına indirdiği anahtarları veya mesajları uzaktan silmek mümkün değildir.
+
+Bu tasarım grup üyeliği değişiminde anahtar yenilemeyi zorunlu kılar; Signal Protocol/MLS değildir, ileriye dönük gizlilik (forward secrecy) veya bağımsız kriptografik denetim iddiası taşımaz. Anahtar yöneticisinin cihazı ele geçirilirse veya anahtarları dışarı aktarırsa sunucu bunu engelleyemez.
