@@ -111,3 +111,17 @@ Bu tasarım grup üyeliği değişiminde anahtar yenilemeyi zorunlu kılar; Sign
 - Cihaz oturumu iptal edildiğinde sonraki API istekleri ve yeni WebSocket bağlantıları reddedilir.
 
 **Güvenlik sınırı:** Bu ilk sürüm bağımsız cihaz anahtarları veya cihazlar arası ayrı anahtar anlaşması uygulamaz. Her cihaz, hesap şifresiyle açılan aynı hesap özel anahtarını kullanır; cihazlar arası senkronizasyon bu ortak hesap anahtarına dayanır. Bu nedenle bağımsız cihaz kimliği/anahtarı, cihaz doğrulama QR akışı ve cihaz bazlı anahtar iptali henüz yoktur. Bir cihazın özel anahtarı ele geçirilirse o hesaba ait şifreli içerik risk altındadır.
+
+### Güvenli cihaz eşleştirme — sunucu protokolü temeli
+
+Cihaz eşleştirme için tek kullanımlık, 10 dakika geçerli bir onay akışı eklendi:
+
+1. Yeni cihaz kendi cihaz anahtar çiftini oluşturur ve eşleştirme isteği açar.
+2. Hesaba bağlı cihazlar bekleyen isteği ve yeni cihazın açık anahtarını görüntüler.
+3. Mevcut cihaz, hesap özel anahtarını yeni cihazın açık anahtarına sealed-box ile şifreleyip onay uç noktasına iletir.
+4. Yeni cihaz tek kullanımlık eşleştirme token'ıyla şifreli zarfı alır; sunucu token'ı tüketir ve cihaz oturumu verir.
+5. Sunucu özel anahtarın açık hâlini görmez.
+
+API: `POST /api/devices/pairing`, `GET /api/devices/pairing/pending`, `POST /api/devices/pairing/:id/approve`, `POST /api/devices/pairing/:id/complete`.
+
+Bu commit sunucu tarafı protokol ve entegrasyon testlerini içerir. QR kodla kamera tarama, istemcide cihaz anahtarının güvenli saklanması ve mevcut hesap özel anahtarının bu akışla taşınması henüz web arayüzüne bağlanmadı. Mevcut şifreyle giriş akışı hâlâ hesap özel anahtarını açabildiğinden bu protokol tek başına cihaz bazlı anahtar izolasyonu sağlamaz.
