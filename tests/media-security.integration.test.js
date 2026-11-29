@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const sodium = require('libsodium-wrappers');
+const sodium = require('libsodium-wrappers-sumo');
 
 const databaseUrl = process.env.NOVA_TEST_DATABASE_URL;
 
@@ -191,8 +191,8 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
     deviceId: recoveredDeviceId,
     deviceName: 'Recovery test device'
   });
-  assert.equal(recovered.status, 200, 'recovery creates a new device-bound session');
-  const recoveredKey = await api('/api/devices/me/message-key', recovered.body.token, 'PUT', {
+  assert.equal(recoveredSession.status, 200, 'recovery creates a new device-bound session');
+  const recoveredKey = await api('/api/devices/me/message-key', recoveredSession.body.token, 'PUT', {
     publicKey: randomBytes(32).toString('base64url')
   });
   assert.equal(recoveredKey.status, 200, 'recovered session can register a device message key');
