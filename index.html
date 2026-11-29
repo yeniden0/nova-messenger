@@ -286,7 +286,7 @@ async function manageDevices(){
    let request;try{request=JSON.parse(new TextDecoder().decode(unb64(code.trim())))}catch{throw Error('Eşleştirme kodu geçersiz.')}
    if(!request.deviceId||!request.devicePublicKey||!request.deviceName)throw Error('Eşleştirme kodunda gerekli bilgiler eksik.');
    const started=await api('/devices/pairing',{deviceId:request.deviceId,deviceName:request.deviceName,devicePublicKey:request.devicePublicKey});
-   const envelope=b64(sodium.crypto_box_seal(privateKey,unb64(request.devicePublicKey)));
+   if(!privateKey)throw Error('Bu cihazda hesap özel anahtarı açık değil. Önce hesabın kurtarma anahtarını kullanarak şifreleme anahtarını yükleyin.');const recipientKey=unb64(request.devicePublicKey);if(recipientKey.length!==sodium.crypto_box_PUBLICKEYBYTES)throw Error('Yeni cihazın açık anahtarı geçersiz.');const envelope=b64(sodium.crypto_box_seal(privateKey,recipientKey));
    await api('/devices/pairing/'+encodeURIComponent(request.deviceId)+'/approve',{envelope});
    const handoff=started.pairingToken;
    try{await navigator.clipboard.writeText(handoff);alert('Yeni cihaz onaylandı. Bu tek kullanımlık kodu yeni cihazdaki “Onay kodunu gir” alanına yapıştırın:\\n\\n'+handoff)}catch{prompt('Bu tek kullanımlık kodu yeni cihaza aktarın:',handoff)}
