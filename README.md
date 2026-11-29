@@ -142,16 +142,10 @@ API: `POST /api/devices/pairing`, `GET /api/devices/pairing/pending`, `POST /api
 Web istemcisinde QR kod üretme/tarama (tarayıcı desteklemiyorsa manuel kod), yeni cihazda geçici cihaz anahtarı oluşturma ve mevcut cihazdan hesap özel anahtarını sealed-box zarfıyla aktarma akışı bağlanmıştır. Bu akışın gerçek iki fiziksel cihaz üzerinde testi ayrıca yapılmalıdır. Eşleştirme, hesap özel anahtarını cihaza aktarır; dolayısıyla tek başına cihaz bazlı anahtar izolasyonu sağlamaz.
 
 
-### Cihaz başına kriptografik kimlik — geçiş tasarımı
+### Cihaz bazlı doğrudan mesajlar ve medya
 
-Cihaz başına bağımsız mesaj anahtarına geçiş için henüz uygulanmamış, geriye uyumlu tasarım ve test/rollout planı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md). Bu belge mevcut eşleştirme anahtarını mesaj anahtarı olarak yeniden kullanmayı özellikle yasaklar; yeni protokol üretime alınmış değildir.
+`feature/media-e2ee-foundation` dalında web ve Expo istemcileri bire bir mesajları etkin gönderici/alıcı cihazlarının her biri için ayrı sealed-box zarflarıyla gönderir. Mesaj ve medya anahtarları istemcide oluşturulur; sunucu yalnızca şifreli zarfları saklar. Fotoğraf, video ve belgeler istemcide libsodium XChaCha20-Poly1305 ile şifrelenir; ek kimliği AEAD ek doğrulama verisi (AAD) olarak bağlanır. Medya indirme, isteği yapan cihaz için ilgili mesaj zarfının bulunmasını gerektirir. Etkin cihazlardan herhangi birinde mesaj anahtarı yoksa gönderim reddedilir; cihaz sessizce atlanmaz.
 
+Expo proje yapılandırması ve cihaz bazlı mesaj/medya akışı eklendi; gerçek iOS/Android derlemesi ve fiziksel cihaz testleri henüz tamamlanmış sayılmaz. Yeni cihazlar, katılmadan önce gönderilmiş cihaz-zarfı mesajlarının geçmişine otomatik erişemez. Grup mesajları ve grup medyası hâlâ kullanıcı/hesap anahtarı temellidir. Medya baytları şimdilik PostgreSQL `BYTEA` içinde tutulur; bu üretim ölçeğinde nesne depolama çözümü değildir. Ayrıntılar: [cihaz anahtarı geçişi](docs/DEVICE_CRYPTO_MIGRATION.md) ve [şifreli medya aktarımı](docs/MEDIA_E2EE.md).
 
-**Cihaz anahtarı geçişi:** İlk sunucu temeli eklendi: cihaz başına ayrı mesaj açık anahtarı kaydı ve etkin cihaz anahtarı sorgulama API'leri. Bu henüz mesajları cihaz bazında şifrelemez; istemci anahtar üretimi ve mesaj başına cihaz zarfları sonraki aşamalardır. Ayrıntı: [`docs/DEVICE_CRYPTO_MIGRATION.md`](docs/DEVICE_CRYPTO_MIGRATION.md).
-
-
-**Cihaz bazlı doğrudan mesajlar:** Web istemcisi artık etkin her gönderici ve alıcı cihazı için ayrı sealed-box zarfı oluşturur. Sunucu tam cihaz zarfı kapsamını doğrular, her cihaz için ayrı saklar ve teslim onayını cihaz bazında takip eder. Etkin cihazlardan herhangi birinde mesaj anahtarı yoksa gönderim reddedilir; cihaz sessizce atlanmaz. Expo mobil istemcisi henüz bu protokole geçirilmediğinden mobil cihazlarda uçtan uca test tamamlanmamıştır. Yeni cihazlar, katılmadan önce gönderilmiş cihaz-zarfı mesajlarının geçmişine otomatik erişemez. Ayrıntılar: [cihaz anahtarı geçiş tasarımı](docs/DEVICE_CRYPTO_MIGRATION.md).
-
-## Encrypted media status (feature branch)
-
-The `feature/media-e2ee-foundation` branch adds a browser media path that encrypts file bytes locally with AES-256-GCM, binds ciphertext to an attachment UUID, uploads opaque ciphertext, and sends the media key only inside per-device sealed-box message envelopes. The API gates downloads on a message envelope for the requesting device. This increment is web-only; Expo media and group media remain on the legacy path. The PostgreSQL-backed upload is a prototype transport, not a scalable object-storage design. See [`docs/MEDIA_E2EE.md`](docs/MEDIA_E2EE.md) for the protocol, tests and rollout blockers. Do not describe this as Signal Protocol or production-audited encryption.
+Bu sealed-box mimarisi Signal Protocol değildir; Double Ratchet, forward secrecy veya post-compromise security sağlamaz. CI testleri, fiziksel cihaz doğrulaması ve bağımsız güvenlik incelemesi tamamlanmadan üretim güvenlik iddiası yapılmamalıdır.
