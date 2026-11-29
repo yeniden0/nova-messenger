@@ -194,6 +194,9 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
     openedGroupKey
   );
   assert.equal(sodium.to_string(newClear), newText, 'recipient device decrypts its group message');
+  const groupRead = await api(`/api/groups/${groupId}/read`, bob.token, 'POST', {});
+  assert.equal(groupRead.status, 200, 'group read receipts include device-envelope messages');
+  assert.ok(groupRead.body.readCount >= 1, 'reading on one member device records a user-level group read receipt');
 
   const legacyDowngrade = await api(`/api/groups/${groupId}/messages`, alice.token, 'POST', {
     envelopes: [
