@@ -132,9 +132,14 @@ The feature branch now contains the additive Phase A server foundation:
 - Integration assertions cover successful enrollment, idempotency, overwrite rejection, malformed key rejection, lookup by another authenticated user, and removal from published keys after revocation.
 
 Not implemented yet:
-- Web or mobile generation/storage of a dedicated message key.
+- Native mobile (Expo) generation/storage of a dedicated message key.
 - Device-specific ciphertext envelopes for direct messages.
 - Per-device pending delivery/history/WebSocket routing.
 - Migration of the existing pairing flow to approve a public key without transferring the legacy account private key.
 
 Until those pieces land and are tested together, this endpoint is a registry foundation only. It does not change the existing message encryption path and must not be described as device-specific end-to-end encryption.
+
+
+### Web client enrollment increment
+
+The browser client now generates a separate libsodium `crypto_box` key pair after session entry, stores the private key encrypted in IndexedDB using the existing non-extractable Web Crypto wrapping key, stores the public key locally, and registers it through `PUT /api/devices/me/message-key`. The private key is not sent to the server. If local public/private key state is incomplete, the client fails closed for enrollment rather than silently generating a replacement key. This remains browser-only; the Expo mobile client is not yet enrolled. The message send/receive path still uses the legacy account key until per-device envelopes are implemented.
