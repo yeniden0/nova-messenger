@@ -945,8 +945,9 @@ export default function Home() {
     mediaType: 'image' | 'video' | 'document'
   ) => {
     const currentPeer = peerRef.current;
+    const currentGroup = activeGroupRef.current;
     const current = meRef.current;
-    if (!currentPeer || !current) throw new Error('Önce bir bire bir sohbet açın.');
+    if ((!currentPeer && !currentGroup) || !current) throw new Error('Önce bir sohbet açın.');
     await sodium.ready;
     await ensureDeviceMessageKey();
 
@@ -968,6 +969,41 @@ export default function Home() {
         mimeType: mimeType || 'application/octet-stream'
       });
       uploadedId = uploaded.id;
+      const payload = {
+        v: 2, alg: 'xchacha20poly1305-ietf', type: mediaType, attachmentId,
+        key: b64(key), nonce: b64(nonce),
+        mimeType: mimeType || 'application/octet-stream', name: name || 'nova-file'
+      };
+      if (currentGroup) {
+        const epoch = Number(currentGroup.keyEpoch || 0);
+        const groupKey = groupKeyCacheRef.current.get(`${currentGroup.id}:${epoch}`);
+        if (!groupKey || !epoch) throw new Error('Grup anahtarı yüklenmedi. Sohbeti yeniden açın.');
+        const groupDevices = await getGroupDevices(currentGroup.members);
+        const groupNonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+        const groupPayload = sodium.from_string(JSON.stringify({
+          v: 2,
+          epoch,
+          nonce: b64(groupNonce),
+          ciphertext: b64(sodium.crypto_secretbox_easy(sodium.from_string(JSON.stringify(payload)), groupNonce, groupKey))
+        }));
+        const envelopes = groupDevices.map((device: any) => ({
+          deviceId: device.id,
+          ciphertext: b64(sodium.crypto_box_seal(groupPayload, unb64(device.publicKey)))
+        }));
+        const sent = await api(`/api/groups/${encodeURIComponent(currentGroup.id)}/device-messages`, {
+          envelopes,
+          attachmentIds: [attachmentId]
+        });
+        await saveMessage(`group_${currentGroup.id}`, {
+          id: sent.id,
+          text: JSON.stringify(payload),
+          mine: true,
+          createdAt: sent.createdAt,
+          sender: current.username,
+          keyEpoch: sent.keyEpoch || epoch
+        });
+        return;
+      }
       const [recipientDevices, senderDevices] = await Promise.all([
         api(`/api/users/${encodeURIComponent(currentPeer.username)}/devices`, undefined, 'GET'),
         api(`/api/users/${encodeURIComponent(current.username)}/devices`, undefined, 'GET')
@@ -976,11 +1012,6 @@ export default function Home() {
       if (!allDevices.length || allDevices.some((device: any) => !device.publicKey)) {
         throw new Error('Gönderenin veya alıcının etkin cihazlarından birinde mesaj anahtarı yok.');
       }
-      const payload = {
-        v: 2, alg: 'xchacha20poly1305-ietf', type: mediaType, attachmentId,
-        key: b64(key), nonce: b64(nonce),
-        mimeType: mimeType || 'application/octet-stream', name: name || 'nova-file'
-      };
       const plain = sodium.from_string(JSON.stringify(payload));
       const recipientEnvelopes = recipientDevices.devices.map((device: any) => ({
         deviceId: device.id,
