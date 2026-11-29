@@ -433,16 +433,33 @@ app.put('/api/devices/me/message-key', auth, asyncRoute(async (req, res) => {
   if (!req.deviceId) return res.status(400).json({ error: 'Bu oturum bir cihaza bağlı değil.' });
   const data = z.object({ publicKey: deviceMessagePublicKeySchema, version: z.literal(1).default(1) }).parse(req.body);
   if (Buffer.from(data.publicKey, 'base64url').length !== 32) return res.status(400).json({ error: 'Cihaz açık anahtarı 32 bayt olmalıdır.' });
-  const result = await db.query(`
-    UPDATE devices SET message_public_key=COALESCE(message_public_key,$1),
-      message_key_version=1,
-      message_key_created_at=COALESCE(message_key_created_at,now())
-    WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL AND pairing_token_hash IS NULL
-    RETURNING message_public_key AS "publicKey",message_key_version AS version,message_key_created_at AS "createdAt"
-  `, [data.publicKey, req.deviceId, req.user.id]);
-  if (!result.rowCount) return res.status(404).json({ error: 'Etkin cihaz kaydı bulunamadı.' });
-  if (result.rows[0].publicKey !== data.publicKey) return res.status(409).json({ error: 'Bu cihazda zaten başka bir mesaj anahtarı kayıtlı. Anahtar değiştirme işlemi ayrı onay gerektirir.' });
-  res.json({ key: result.rows[0] });
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const prior = await client.query(
+      'SELECT message_public_key FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND pairing_token_hash IS NULL FOR UPDATE',
+      [req.deviceId, req.user.id]
+    );
+    if (!prior.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Etkin cihaz kaydı bulunamadı.' }); }
+    if (prior.rows[0].message_public_key && prior.rows[0].message_public_key !== data.publicKey) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Bu cihazda zaten başka bir mesaj anahtarı kayıtlı. Anahtar değiştirme işlemi ayrı onay gerektirir.' });
+    }
+    const result = await client.query(`
+      UPDATE devices SET message_public_key=COALESCE(message_public_key,$1),
+        message_key_version=1,
+        message_key_created_at=COALESCE(message_key_created_at,now())
+      WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL AND pairing_token_hash IS NULL
+      RETURNING message_public_key AS "publicKey",message_key_version AS version,message_key_created_at AS "createdAt"
+    `, [data.publicKey, req.deviceId, req.user.id]);
+    if (!prior.rows[0].message_public_key) {
+      await client.query(`UPDATE chat_groups SET key_epoch=key_epoch+1,key_rotation_required=TRUE
+        WHERE EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id=chat_groups.id AND gm.user_id=$1)`, [req.user.id]);
+    }
+    await client.query('COMMIT');
+    res.json({ key: result.rows[0] });
+  } catch (error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
 }));
 app.get('/api/users/:username/devices', auth, asyncRoute(async (req, res) => {
   const username = usernameSchema.parse(req.params.username).toLowerCase();
