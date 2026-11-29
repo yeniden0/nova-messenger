@@ -74,7 +74,9 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
 
   const clearFixture = randomBytes(4096);
   const opaqueCiphertext = Buffer.concat([clearFixture, randomBytes(16)]).toString('base64');
+  const mediaId = randomUUID();
   const uploaded = await api('/api/media/encrypted', sender.token, 'POST', {
+    id: mediaId,
     ciphertext: opaqueCiphertext,
     mimeType: 'application/octet-stream'
   });
@@ -108,6 +110,7 @@ test('NOVA encrypted media is opaque and device-authorized', { skip: !databaseUr
   assert.equal(notOwned.status, 409, 'another account cannot attach an uploader-owned media object');
 
   const invalidBase64 = await api('/api/media/encrypted', sender.token, 'POST', {
+    id: randomUUID(),
     ciphertext: 'not-valid-base64-data!!',
     mimeType: 'image/png'
   });
