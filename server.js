@@ -395,6 +395,7 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
   const token = newToken();
   const client = await db.connect();
   let revokedIds = [];
+  let recoveredUser = null;
   try {
     await client.query('BEGIN');
     const checked = await verifyRecoveryKeyInTransaction(client, data.username, data.recoveryKey);
@@ -405,6 +406,7 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
       return res.status(429).json({ error: 'Güvenlik anahtarı üç kez yanlış girildi. Bir saat sonra tekrar deneyin.', retryAfter: checked.retryAfter });
     }
     const user = checked.user;
+    recoveredUser = user;
     const existing = await client.query('SELECT user_id,revoked_at FROM devices WHERE id=$1 FOR UPDATE', [data.deviceId]);
     if (existing.rowCount && existing.rows[0].user_id !== user.id) {
       await client.query('ROLLBACK');
@@ -437,13 +439,13 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
-  const userSockets = sockets.get(checked.user.id);
+  const userSockets = sockets.get(recoveredUser.id);
   for (const deviceId of revokedIds) {
     const oldSocket = userSockets?.get(deviceId);
     if (oldSocket) oldSocket.close(4001, 'Account recovered');
     userSockets?.delete(deviceId);
   }
-  res.json({ token, user: { id: checked.user.id, username: checked.user.username, publicKey: checked.user.public_key }, recoveryVault: checked.user.recovery_vault, passwordVault: data.passwordVault });
+  res.json({ token, user: { id: recoveredUser.id, username: recoveredUser.username, publicKey: recoveredUser.public_key }, recoveryVault: recoveredUser.recovery_vault, passwordVault: data.passwordVault });
 }));
 
 app.post('/api/password/change', auth, recoveryLimiter, asyncRoute(async (req, res) => {
