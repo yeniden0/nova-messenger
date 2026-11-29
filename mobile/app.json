@@ -25,6 +25,14 @@
           "photosPermission": "NOVA fotoğraf ve videoları şifreleyerek sohbetlerde paylaşmak için medya kitaplığınıza erişir.",
           "microphonePermission": false
         }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "NOVA sesli mesaj kaydetmek için mikrofon erişimi ister.",
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
       ]
     ]
   }
