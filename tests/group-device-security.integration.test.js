@@ -205,6 +205,13 @@ test('NOVA group encryption migrates to per-device envelopes and preserves legac
     ]
   });
   assert.equal(legacyDowngrade.status, 426, 'legacy group message API cannot downgrade a migrated group');
+  const legacyKeyDowngrade = await api(`/api/groups/${groupId}/keys`, alice.token, 'POST', {
+    epoch: 3,
+    envelopes: legacyKeyEnvelopes
+  });
+  assert.equal(legacyKeyDowngrade.status, 426, 'legacy group key endpoint cannot downgrade a migrated group');
+  const legacyHistoryDowngrade = await api(`/api/groups/${groupId}/messages`, bob.token);
+  assert.equal(legacyHistoryDowngrade.status, 426, 'legacy group history endpoint is disabled after migration');
 
   const lateDeviceId = randomUUID();
   const lateLogin = await fetch(`${base}/api/login`, {
