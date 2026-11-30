@@ -198,8 +198,12 @@ app.get('/api/users', auth, asyncRoute(async (req, res) => {
   if (raw.length < 2) return res.json({ users: [] });
   if (!/^[a-z0-9_]{2,24}$/.test(raw)) return res.status(400).json({ error: 'Arama 2–24 karakter olmalı.' });
   const q = await db.query(
-    'SELECT username FROM users WHERE username LIKE $1 AND id <> $2 ORDER BY username LIMIT 20',
-    [raw.replace(/[\\%_]/g, '\\app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {') + '%', req.user.id]
+    'SELECT username FROM users WHERE left(username, char_length($1))=$1 AND id <> $2 ORDER BY username LIMIT 20',
+    [raw, req.user.id]
+  );
+  res.json({ users: q.rows });
+}));
+app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {') + '%', req.user.id]
   );
   res.json({ users: q.rows });
 }));
