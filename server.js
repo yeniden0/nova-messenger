@@ -203,10 +203,6 @@ app.get('/api/users', auth, asyncRoute(async (req, res) => {
   );
   res.json({ users: q.rows });
 }));
-app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {') + '%', req.user.id]
-  );
-  res.json({ users: q.rows });
-}));
 app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
   const username = usernameSchema.parse(req.params.username).toLowerCase();
   const q = await db.query('SELECT username,public_key AS "publicKey" FROM users WHERE username=$1', [username]);
