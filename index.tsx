@@ -52,6 +52,30 @@ export default function Home() {
     await SecureStore.setItemAsync(`nova_private_${user.username}`, secret);
   };
 
+  const makePasswordVault = async (secret: Uint8Array, pass: string) => {
+    const webCrypto = globalThis.crypto;
+    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
+    const salt = webCrypto.getRandomValues(new Uint8Array(16));
+    const nonce = webCrypto.getRandomValues(new Uint8Array(12));
+    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, secret);
+    return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt: b64(salt), nonce: b64(nonce), cipher: b64(new Uint8Array(cipher)) });
+  };
+
+  const openPasswordVault = async (vault: string, pass: string) => {
+    const webCrypto = globalThis.crypto;
+    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
+    const v = JSON.parse(vault);
+    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt: unb64(v.salt), iterations: v.iterations || 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    try {
+      return new Uint8Array(await webCrypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.nonce) }, key, unb64(v.cipher)));
+    } catch {
+      throw new Error('Şifreleme anahtarı açılamadı. Şifrenizi kontrol edin.');
+    }
+  };
+
   const getHistoryKey = async (username: string) => {
     const storageKey = `nova_history_key_${username}`;
     let key = await SecureStore.getItemAsync(storageKey);
@@ -163,7 +187,8 @@ export default function Home() {
       const recoveryKey = b64(recoveryBytes);
       const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
       const recoveryVault = JSON.stringify({ nonce: b64(nonce), cipher: b64(sodium.crypto_secretbox_easy(kp.privateKey, nonce, recoveryBytes)) });
-      const result = await api('/api/register', { username: username.trim().toLowerCase(), password, publicKey: b64(kp.publicKey), recoveryKey, recoveryVault }, 'POST', '');
+      const passwordVault = await makePasswordVault(kp.privateKey, password);
+      const result = await api('/api/register', { username: username.trim().toLowerCase(), password, publicKey: b64(kp.publicKey), recoveryKey, recoveryVault, passwordVault }, 'POST', '');
       await storeSession(result.token, result.user, b64(kp.privateKey));
       setRecoveryShown(recoveryKey);
       connectSocket(result.token);
@@ -174,8 +199,17 @@ export default function Home() {
     try {
       await sodium.ready;
       const result = await api('/api/login', { username: username.trim().toLowerCase(), password }, 'POST', '');
-      const secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
-      if (!secret) { Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda hesabın şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınla bu cihazı tanıt.'); return; }
+      let secret: string | null = null;
+      if (result.passwordVault) {
+        secret = b64(await openPasswordVault(result.passwordVault, password));
+      } else {
+        secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
+        if (secret) {
+          const passwordVault = await makePasswordVault(unb64(secret), password);
+          await api('/api/keys/password-vault', { passwordVault });
+        }
+      }
+      if (!secret) { Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınızla hesabı kurtarın.'); return; }
       await storeSession(result.token, result.user, secret);
       connectSocket(result.token);
     } catch (error: any) { Alert.alert('NOVA', error.message); }
@@ -190,7 +224,8 @@ export default function Home() {
       const recoveryBytes = unb64(recoveryKeyInput.trim());
       const privateBytes = sodium.crypto_secretbox_open_easy(unb64(vault.cipher), unb64(vault.nonce), recoveryBytes);
       if (!privateBytes) throw new Error('Kurtarma anahtarı yanlış.');
-      const result = await api('/api/recover', { username: name, recoveryKey: recoveryKeyInput.trim(), newPassword }, 'POST', '');
+      const passwordVault = await makePasswordVault(privateBytes, newPassword);
+      const result = await api('/api/recover', { username: name, recoveryKey: recoveryKeyInput.trim(), newPassword, passwordVault }, 'POST', '');
       await storeSession(result.token, result.user, b64(privateBytes));
       connectSocket(result.token);
       setScreen('login');
@@ -240,8 +275,11 @@ export default function Home() {
       const current = meRef.current;
       const text = draft.trim();
       if (!currentPeer || !current || !text) return;
-      const encrypted = sodium.crypto_box_seal(sodium.from_string(text), unb64(currentPeer.publicKey));
-      const result = await api('/api/messages', { to: currentPeer.username, ciphertext: b64(encrypted) });
+      if (!privateRef.current) throw new Error('Bu cihazda özel anahtar açık değil. Kurtarma anahtarıyla hesabınızı kurtarın.');
+      const plain = sodium.from_string(text);
+      const encrypted = sodium.crypto_box_seal(plain, unb64(currentPeer.publicKey));
+      const senderEncrypted = sodium.crypto_box_seal(plain, unb64(current.publicKey));
+      const result = await api('/api/messages', { to: currentPeer.username, ciphertext: b64(encrypted), senderCiphertext: b64(senderEncrypted) });
       await saveMessage(currentPeer.username, { id: result.id, text, mine: true, createdAt: result.createdAt });
       setDraft('');
     } catch (error: any) { Alert.alert('Mesaj gönderilemedi', error.message); }
