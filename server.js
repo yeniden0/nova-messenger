@@ -260,7 +260,7 @@ app.get('/api/messages/pending', auth, asyncRoute(async (req, res) => {
   res.json({ messages: q.rows });
 }));
 app.post('/api/messages', auth, asyncRoute(async (req, res) => {
-  const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(13000000), senderCiphertext: z.string().min(20).max(13000000).optional() }).parse(req.body);
+  const data = z.object({ to: usernameSchema, ciphertext: z.string().min(20).max(13000000), senderCiphertext: z.string().min(20).max(13000000) }).parse(req.body);
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
   if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize mesaj gönderemezsiniz.' });
