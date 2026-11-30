@@ -66,6 +66,30 @@ export default function Home() {
     await SecureStore.setItemAsync(`nova_private_${user.username}`, secret);
   };
 
+  const makePasswordVault = async (secret: Uint8Array, pass: string) => {
+    const webCrypto = globalThis.crypto;
+    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
+    const salt = webCrypto.getRandomValues(new Uint8Array(16));
+    const nonce = webCrypto.getRandomValues(new Uint8Array(12));
+    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, secret);
+    return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt: b64(salt), nonce: b64(nonce), cipher: b64(new Uint8Array(cipher)) });
+  };
+
+  const openPasswordVault = async (vault: string, pass: string) => {
+    const webCrypto = globalThis.crypto;
+    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
+    const v = JSON.parse(vault);
+    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt: unb64(v.salt), iterations: v.iterations || 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    try {
+      return new Uint8Array(await webCrypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.nonce) }, key, unb64(v.cipher)));
+    } catch {
+      throw new Error('Şifreleme anahtarı açılamadı. Şifrenizi kontrol edin.');
+    }
+  };
+
   const getHistoryKey = async (username: string) => {
     const storageKey = `nova_history_key_${username}`;
     let key = await SecureStore.getItemAsync(storageKey);
@@ -274,12 +298,14 @@ export default function Home() {
         cipher: b64(sodium.crypto_secretbox_easy(kp.privateKey, nonce, recoveryBytes))
       });
 
+      const passwordVault = await makePasswordVault(kp.privateKey, password);
       const result = await api('/api/register', {
         username: username.trim().toLowerCase(),
         password,
         publicKey: b64(kp.publicKey),
         recoveryKey,
-        recoveryVault
+        recoveryVault,
+        passwordVault
       }, 'POST', '');
 
       await storeSession(result.token, result.user, b64(kp.privateKey));
@@ -299,13 +325,19 @@ export default function Home() {
         password
       }, 'POST', '');
 
-      const secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
+      let secret: string | null = null;
+      if (result.passwordVault) {
+        secret = b64(await openPasswordVault(result.passwordVault, password));
+      } else {
+        secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
+        if (secret) {
+          const passwordVault = await makePasswordVault(unb64(secret), password);
+          await api('/api/keys/password-vault', { passwordVault });
+        }
+      }
 
       if (!secret) {
-        Alert.alert(
-          'Özel anahtar bulunamadı',
-          'Bu cihazda hesabın şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınla bu cihazı tanıt.'
-        );
+        Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınızla hesabı kurtarın.');
         return;
       }
 
@@ -340,10 +372,12 @@ export default function Home() {
 
       if (!privateBytes) throw new Error('Kurtarma anahtarı yanlış.');
 
+      const passwordVault = await makePasswordVault(privateBytes, newPassword);
       const result = await api('/api/recover', {
         username: name,
         recoveryKey: recoveryKeyInput.trim(),
-        newPassword
+        newPassword,
+        passwordVault
       }, 'POST', '');
 
       await storeSession(result.token, result.user, b64(privateBytes));
@@ -430,14 +464,15 @@ export default function Home() {
 
       if (!currentPeer || !current || !text) return;
 
-      const encrypted = sodium.crypto_box_seal(
-        sodium.from_string(text),
-        unb64(currentPeer.publicKey)
-      );
+      if (!privateRef.current) throw new Error('Bu cihazda özel anahtar açık değil. Kurtarma anahtarıyla hesabınızı kurtarın.');
+      const plain = sodium.from_string(text);
+      const encrypted = sodium.crypto_box_seal(plain, unb64(currentPeer.publicKey));
+      const senderEncrypted = sodium.crypto_box_seal(plain, unb64(current.publicKey));
 
       const result = await api('/api/messages', {
         to: currentPeer.username,
-        ciphertext: b64(encrypted)
+        ciphertext: b64(encrypted),
+        senderCiphertext: b64(senderEncrypted)
       });
 
       await saveMessage(currentPeer.username, {
