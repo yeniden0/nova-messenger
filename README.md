@@ -9,7 +9,7 @@ NOVA; telefon numarası ve e-posta olmadan, kullanıcı adı ve parola ile çal�
 - Rastgele kurtarma anahtarıyla hesap ve şifreleme anahtarı kurtarma
 - Mesaj içeriğinin istemcide libsodium sealed-box ile şifrelenmesi
 - WebSocket ile çevrimiçi mesaj bildirimi
-- Çevrimdışı mesajların PostgreSQL'de bekletilmesi ve teslim onayı sonrası silinmesi
+- Çevrimdışı mesajların PostgreSQL'de bekletilmesi ve alıcı teslim onayı verene kadar saklanması
 - Sohbet geçmişinin cihazda şifreli saklanması
 - Oturum ve özel anahtarın iOS Keychain / Android Keystore kullanan SecureStore'da saklanması
 - Kullanıcı profili paylaşım bağlantısı ve `nova://` deep link desteği
