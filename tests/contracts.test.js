@@ -22,9 +22,9 @@ test('web text and media send paths include sender encrypted copies', () => {
   assert.ok((client.match(/const selfEncrypted=sodium\.crypto_box_seal/g) || []).length >= 3);
 });
 
-test('client refuses to send when private key is unavailable', () => {
-  assert.match(client, /Mesaj göndermek için kurtarma anahtarınızla hesabı kurtarın/);
-  assert.match(client, /Önce kurtarma anahtarıyla hesabınızı kurtarın/);
+test('web client validates its private key before encrypted media sends', () => {
+  assert.match(client, /privateKey\.length!==sodium\.crypto_box_SECRETKEYBYTES/);
+  assert.match(client, /Kurtarma anahtarıyla hesabınızı kurtarın/);
 });
 
 test('pending delivery is acknowledged only by the intended recipient', () => {
