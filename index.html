@@ -219,7 +219,7 @@ async function restoreSession(){
   let secret=null;
   try{await sodium.ready;const saved=localStorage.getItem('nova_private_'+u);if(saved)secret=unb64(saved)}catch(e){console.warn('NOVA local key unavailable',e)}
   enter({token:t,user:d},secret);
-  if(!secret){showMsg('Bu cihazda mesajlaşma anahtarı kilitli. Sohbet ekranındaki “Anahtarı aç” bölümünden kurtarma anahtarınızı girin.',true);$('keyUnlockPanel').classList.remove('hidden');}
+  if(!secret){showMsg('Bu cihazda mesajlaşma anahtarı kilitli. Mesajlaşmayı sürdürmek için hesap şifrenizle anahtarı açın. Kurtarma anahtarı yalnızca hesap kurtarma içindir.',true);$('keyUnlockPanel').classList.remove('hidden');}
  }catch(e){
   console.warn('NOVA session restore failed; saved token retained',e);
   const expired=/401|Oturum geçersiz|Oturum gerekli|süresi dolmuş/i.test(String(e.message||e));
