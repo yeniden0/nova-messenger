@@ -31,6 +31,7 @@ jobs:
           cache: npm
           cache-dependency-path: mobile/package.json
       - run: npm install --no-audit --no-fund
+      - run: npx tsc --noEmit
       - run: npx expo export --platform ios --platform android
         env:
           EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
