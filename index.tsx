@@ -131,7 +131,7 @@ export default function Home() {
       const text = sodium.to_string(clear);
       await saveMessage(packet.from, { id: packet.id, text, mine: false, createdAt: packet.createdAt });
       if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type: 'ack', id: packet.id }));
-      else await api(`/api/messages/${packet.id}`, undefined, 'DELETE');
+      else await api(`/api/messages/${packet.id}/ack`, undefined, 'POST');
     } catch (error: any) {
       console.warn('NOVA incoming message:', error?.message || error);
     }
