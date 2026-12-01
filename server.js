@@ -139,7 +139,7 @@ app.post('/api/register', registerLimiter, asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/login', loginLimiter, asyncRoute(async (req, res) => {
-  const data = z.object({ username: usernameSchema, password: passwordSchema }).parse(req.body);
+  const data = z.object({ username: usernameSchema, password: z.string().min(1).max(200) }).parse(req.body);
   const q = await db.query('SELECT * FROM users WHERE username=$1', [data.username.toLowerCase()]);
   if (!q.rowCount || !(await argon2.verify(q.rows[0].password_hash, data.password))) {
     return res.status(401).json({ error: 'Kullanıcı adı veya şifre hatalı.' });
