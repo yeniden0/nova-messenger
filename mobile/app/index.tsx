@@ -195,7 +195,7 @@ export default function Home() {
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'ack', id: packet.id }));
       } else {
-        await api(`/api/messages/${packet.id}`, undefined, 'DELETE');
+        await api(`/api/messages/${packet.id}/ack`, undefined, 'POST');
       }
     } catch (error: any) {
       console.warn('NOVA incoming message:', error?.message || error);
