@@ -184,6 +184,10 @@ app.post('/api/recover', recoveryLimiter, asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/me', auth, (req, res) => res.json(req.user));
+app.get('/api/keys/password-vault', auth, asyncRoute(async (req, res) => {
+  const q = await db.query('SELECT password_vault FROM users WHERE id=$1', [req.user.id]);
+  res.json({ passwordVault: q.rows[0]?.password_vault || null });
+}));
 app.post('/api/keys/password-vault', auth, asyncRoute(async (req, res) => {
   const data = z.object({ passwordVault: encryptedVaultSchema }).parse(req.body);
   await db.query('UPDATE users SET password_vault=$1 WHERE id=$2', [data.passwordVault, req.user.id]);
