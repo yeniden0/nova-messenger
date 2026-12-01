@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const server = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+const client = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+
+test('API requires recipient and sender encrypted message copies', () => {
+  assert.match(server, /senderCiphertext:\s*z\.string\(\)\.min\(20\)/);
+  assert.match(server, /sender_ciphertext\s+TEXT/);
+  assert.match(server, /sender_ciphertext\)\s+VALUES/);
+});
+
+test('message history returns sender ciphertext to the sender', () => {
+  assert.match(server, /CASE WHEN m\.sender_id=\$1 THEN m\.sender_ciphertext ELSE m\.ciphertext END AS ciphertext/);
+  assert.match(server, /CASE WHEN latest\.sender_id=\$1 THEN latest\.sender_ciphertext ELSE latest\.ciphertext END AS ciphertext/);
+});
+
+test('web text and media send paths include sender encrypted copies', () => {
+  assert.match(client, /senderCiphertext:b64\(selfEncrypted\)/);
+  assert.doesNotMatch(client, /\.\.\.\(selfEncrypted\?\{senderCiphertext:/);
+  assert.ok((client.match(/const selfEncrypted=sodium\.crypto_box_seal/g) || []).length >= 3);
+});
+
+test('client refuses to send when private key is unavailable', () => {
+  assert.match(client, /Mesaj göndermek için kurtarma anahtarınızla hesabı kurtarın/);
+  assert.match(client, /Önce kurtarma anahtarıyla hesabınızı kurtarın/);
+});
+
+test('pending delivery is acknowledged only by the intended recipient', () => {
+  assert.match(server, /WHERE id=\$1 AND recipient_id=\$2/);
+  assert.match(client, /\/messages\/['\+]\s*\+\s*p\.id\s*\+\s*['\+]\/ack/);
+});
+
+test('websocket signaling requires a valid authenticated session', () => {
+  assert.match(server, /SELECT user_id FROM sessions WHERE token_hash=\$1 AND expires_at>now\(\)/);
+  assert.match(server, /\['offer','answer','ice','hangup','decline','busy'\]/);
+});
