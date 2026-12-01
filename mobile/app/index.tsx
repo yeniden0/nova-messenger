@@ -285,6 +285,7 @@ export default function Home() {
   }, [api, connectSocket, syncPending]);
 
   const register = async () => {
+    if (password.length < 6) { Alert.alert('NOVA', 'Şifre en az 6 karakter olmalı.'); return; }
     try {
       await sodium.ready;
 
@@ -349,6 +350,7 @@ export default function Home() {
   };
 
   const recover = async () => {
+    if (newPassword.length < 6) { Alert.alert('NOVA', 'Yeni şifre en az 6 karakter olmalı.'); return; }
     try {
       await sodium.ready;
 
@@ -562,7 +564,7 @@ export default function Home() {
         {screen !== 'recover' ? (
           <TextInput
             style={s.input}
-            placeholder="Şifre (en az 12 karakter)"
+            placeholder="Şifre (en az 6 karakter)"
             secureTextEntry
             value={password}
             onChangeText={setPassword}
@@ -578,7 +580,7 @@ export default function Home() {
             />
             <TextInput
               style={s.input}
-              placeholder="Yeni şifre (en az 12 karakter)"
+              placeholder="Yeni şifre (en az 6 karakter)"
               secureTextEntry
               value={newPassword}
               onChangeText={setNewPassword}
@@ -596,7 +598,7 @@ export default function Home() {
         </Pressable>
 
         <Text style={s.note}>
-          Kullanıcı adı 3–24 karakter; şifre en az 12 karakter olmalıdır.
+          Kullanıcı adı 3–24 karakter; şifre en az 6 karakter olmalıdır.
         </Text>
       </KeyboardAvoidingView>
     );
