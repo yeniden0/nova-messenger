@@ -687,28 +687,35 @@ export default function Home() {
 const s = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#f5f6fa',
-    padding: 22,
-    paddingTop: Platform.OS === 'ios' ? 68 : 42
+    backgroundColor: '#F7F8FA',
+    paddingHorizontal: 24,
+    paddingTop: Platform.OS === 'ios' ? 72 : 46,
+    paddingBottom: 28
   },
   logo: {
-    fontSize: 36,
+    fontSize: 34,
     fontWeight: '900',
-    color: '#5268ee',
-    letterSpacing: 1
+    color: '#263746',
+    letterSpacing: 3
   },
-  tagline: { color: '#687086', marginBottom: 24 },
+  tagline: { color: '#6F8994', marginBottom: 30,
+    marginTop: 5,
+    fontSize: 14,
+    letterSpacing: 0.2 },
   title: {
-    fontSize: 23,
+    fontSize: 26,
     fontWeight: '800',
     marginVertical: 18,
-    color: '#202438'
+    color: '#263746'
   },
-  body: { color: '#5d6478', lineHeight: 22 },
+  body: { color: '#536875', lineHeight: 22 },
   tabs: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginBottom: 14
+    marginBottom: 22,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    paddingHorizontal: 12
   },
   tab: {
     paddingVertical: 10,
@@ -718,34 +725,37 @@ const s = StyleSheet.create({
   activeTab: {
     color: '#5268ee',
     borderBottomWidth: 2,
-    borderBottomColor: '#5268ee'
+    borderBottomColor: '#6F8994'
   },
   input: {
     backgroundColor: '#fff',
     borderWidth: 1,
-    borderColor: '#dfe3ed',
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 10,
+    borderColor: '#E1E7EA',
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 12,
     color: '#202438'
   },
   button: {
-    backgroundColor: '#5268ee',
+    backgroundColor: '#38566A',
     padding: 15,
-    borderRadius: 12,
+    borderRadius: 14,
     alignItems: 'center',
-    marginTop: 8
+    marginTop: 10,
+    minHeight: 52,
+    justifyContent: 'center'
   },
   buttonText: { color: '#fff', fontWeight: '800' },
   note: {
-    color: '#8a90a1',
+    color: '#82919A',
     fontSize: 11,
-    marginTop: 18,
-    lineHeight: 17
+    marginTop: 22,
+    lineHeight: 18,
+    textAlign: 'center'
   },
   keyBox: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
     padding: 16,
     borderWidth: 1,
     borderColor: '#dfe3ed',
@@ -763,15 +773,16 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 12
+    paddingVertical: 16,
+    paddingHorizontal: 2
   },
   link: { color: '#5268ee', fontWeight: '700' },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   smallButton: {
     backgroundColor: '#5268ee',
-    borderRadius: 11,
-    paddingHorizontal: 17,
-    paddingVertical: 14,
+    borderRadius: 13,
+    paddingHorizontal: 18,
+    paddingVertical: 15,
     marginBottom: 10
   },
   heading: {
@@ -782,9 +793,11 @@ const s = StyleSheet.create({
   },
   chat: {
     flex: 1,
-    backgroundColor: '#edf0f7',
-    borderRadius: 14,
-    padding: 10
+    backgroundColor: '#F1F4F5',
+    borderRadius: 18,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E7ECEF'
   },
   bubble: {
     maxWidth: '85%',
@@ -792,7 +805,7 @@ const s = StyleSheet.create({
     borderRadius: 13,
     marginVertical: 4
   },
-  mine: { alignSelf: 'flex-end', backgroundColor: '#dce2ff' },
+  mine: { alignSelf: 'flex-end', backgroundColor: '#EAF0F2' },
   theirs: { alignSelf: 'flex-start', backgroundColor: '#fff' },
   messageText: { color: '#202438', fontSize: 15 },
   sendRow: {
