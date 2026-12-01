@@ -17,3 +17,20 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: node --check server.js
       - run: node --test
+
+  expo-mobile-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package.json
+      - run: npm install --no-audit --no-fund
+      - run: npx expo export --platform ios --platform android
+        env:
+          EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
