@@ -32,6 +32,17 @@ test('pending delivery is acknowledged only by the intended recipient', () => {
   assert.match(client, /\/messages\/['\+]\s*\+\s*p\.id\s*\+\s*['\+]\/ack/);
 });
 
+test('React Native clients acknowledge delivery through the supported API route', async () => {
+  const { readFileSync } = await import('node:fs');
+  const rootMobile = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8');
+  const expoMobile = readFileSync(new URL('../mobile/app/index.tsx', import.meta.url), 'utf8');
+  for (const source of [rootMobile, expoMobile]) {
+    assert.match(source, /\/api\/messages\/\$\{packet\.id\}\/ack/);
+    assert.match(source, /undefined, 'POST'/);
+    assert.doesNotMatch(source, /\/api\/messages\/\$\{packet\.id\}`, undefined, 'DELETE'/);
+  }
+});
+
 test('websocket signaling requires a valid authenticated session', () => {
   assert.match(server, /SELECT user_id FROM sessions WHERE token_hash=\$1 AND expires_at>now\(\)/);
   assert.match(server, /\['offer','answer','ice','hangup','decline','busy'\]/);
