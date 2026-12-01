@@ -22,7 +22,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const sockets = new Map();
 const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
-const passwordSchema = z.string().min(12).max(200);
+const passwordSchema = z.string().min(6).max(200);
 const publicKeySchema = z.string().min(40).max(5000);
 const encryptedVaultSchema = z.string().min(40).max(10000);
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
