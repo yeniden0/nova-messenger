@@ -662,7 +662,7 @@ export default function Home() {
                 accessibilityLabel="Görüntülü arama"
                 disabled
               >
-                <Text style={s.videoIcon}>▣</Text>
+                <Text style={s.videoIcon}>📹</Text>
               </Pressable>
             </View>
           </View>
