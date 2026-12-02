@@ -181,6 +181,69 @@ input:focus,textarea:focus{border-color:var(--nova-accent);box-shadow:0 0 0 3px 
  .layout.chat-open #keyUnlockPanel{margin:8px 10px!important;padding:12px!important}
 }
 
+
+/* NOVA Figma mobile design system — applied to the live web client */
+:root{
+ color-scheme:light;
+ --nova-ink:#263746;
+ --nova-muted:#7b8794;
+ --nova-accent:#8798a8;
+ --nova-line:#e5eaf0;
+ --nova-surface:#f4f6f8;
+ --nova-soft:#edf1f4;
+ --nova-white:#fff;
+ font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+ color:var(--nova-ink);
+ background:var(--nova-white)
+}
+html,body{background:#fff;color:var(--nova-ink)}
+.shell{background:#fff;box-shadow:none}
+.top{background:#fff!important;color:var(--nova-ink)!important;border-bottom:1px solid var(--nova-line);box-shadow:none}
+.brand{color:var(--nova-ink);letter-spacing:2.2px;font-weight:800}
+.sub{color:var(--nova-muted);opacity:1}
+button{background:var(--nova-ink);color:#fff;border-radius:14px}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #8798a855;outline-offset:2px}
+input,textarea{border:1px solid #dce3e9;background:#fff;color:var(--nova-ink);border-radius:14px}
+input:focus,textarea:focus{border-color:var(--nova-accent);box-shadow:0 0 0 3px #8798a81c}
+.auth{border:1px solid var(--nova-line);border-radius:24px;box-shadow:0 16px 48px #2637460d;background:#fff}
+.auth h1{color:var(--nova-ink);letter-spacing:-.6px}
+.muted,.conv-time,.foot{color:var(--nova-muted)}
+.tabs{background:var(--nova-surface);border-radius:14px}
+.tabs button{color:var(--nova-muted);background:transparent}
+.tabs button.active{color:var(--nova-ink);background:#fff;box-shadow:0 1px 5px #26374612}
+.notice{background:#edf3f6;color:#42596b;border:1px solid #e0e8ee;border-radius:14px}
+.notice.bad{background:#fbefef;color:#984b50;border-color:#f3dddd}
+.profile,.chathead{background:#fff;border-bottom:1px solid var(--nova-line)}
+.avatar,.conv-avatar{background:var(--nova-soft);color:var(--nova-ink)}
+.search input{background:var(--nova-surface);border:1px solid transparent;border-radius:14px}
+.user-suggestions{border-color:var(--nova-line);border-radius:14px}
+.user-suggestion{color:var(--nova-ink);border-color:var(--nova-line)}
+.user-suggestion:active,.contact:hover,.conv:hover{background:var(--nova-surface)}
+.contact{color:var(--nova-ink)!important;background:var(--nova-surface)!important;border:0;border-radius:14px!important;margin:8px 12px;padding:14px}
+.conv{border-color:var(--nova-line);padding:15px 18px}
+.conv-main span{color:var(--nova-muted)}
+.chat{background:#fff}
+.chathead{border-color:var(--nova-line)}
+.chathead button,.back-chat{background:var(--nova-soft)!important;color:var(--nova-ink)!important}
+.chatlog{background:#fff!important;background-image:none!important}
+.bubble{background:var(--nova-surface);color:var(--nova-ink);border:1px solid #e9edf1;box-shadow:none;border-radius:18px}
+.bubble.mine{background:#e9eef2;border-color:#e1e7ec}
+.stamp{color:var(--nova-muted)}
+.composer,#app.chat-open .composer{background:#fff;border-top:1px solid var(--nova-line)}
+.composer-row textarea,#app.chat-open .composer-row textarea{background:#fff;border:1px solid #dce3e9;border-radius:28px;box-shadow:0 2px 10px #2637460c;color:var(--nova-ink)}
+.plus-btn,#app.chat-open .plus-btn{background:var(--nova-soft)!important;color:var(--nova-ink)!important}
+.send-fallback,.composer-row #send,#app.chat-open .composer-row #send{background:var(--nova-ink)!important;color:#fff!important;border-radius:28px}
+.attach-menu button{background:var(--nova-soft);color:var(--nova-ink);border:1px solid #e5eaf0}
+.empty{color:var(--nova-muted)}
+.foot{background:#fff}
+@media(max-width:720px){
+ .top{height:66px;background:#fff!important;padding-top:env(safe-area-inset-top)}
+ .chathead{background:#fff;padding:12px 14px}
+ .chatlog{background:#fff!important;padding:14px 12px}
+ .bubble{border-radius:18px}
+ .composer{background:#fff!important}
+}
+
 </style></head>
 <body><main class="shell"><header class="top"><div><div class="brand">NOVA</div><div class="sub">Bağımsız mesajlaşma</div></div><div id="topRight" class="sub">Telefon numarası yok · E-posta yok</div></header>
 <section id="auth" class="auth"><h1>Mesajlaşmaya başla</h1><div class="muted">Kullanıcı adınla bağlan. Telefon numarası veya e-posta gerekmez.</div><div class="tabs"><button id="tabLogin" class="active">Giriş yap</button><button id="tabRegister">Hesap oluştur</button><button id="tabRecover">Kurtarma</button></div>
