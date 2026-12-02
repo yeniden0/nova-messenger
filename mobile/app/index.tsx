@@ -73,7 +73,7 @@ export default function Home() {
     const nonce = webCrypto.getRandomValues(new Uint8Array(12));
     const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
     const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
-    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, secret);
+    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, secret as unknown as BufferSource);
     return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt: b64(salt), nonce: b64(nonce), cipher: b64(new Uint8Array(cipher)) });
   };
 
@@ -92,10 +92,10 @@ export default function Home() {
 
   const getHistoryKey = async (username: string) => {
     const storageKey = `nova_history_key_${username}`;
-    let key = await SecureStore.getItemAsync(storageKey);
+    const storedKey = await SecureStore.getItemAsync(storageKey);
+    const key = storedKey ?? b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES));
 
-    if (!key) {
-      key = b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES));
+    if (!storedKey) {
       await SecureStore.setItemAsync(storageKey, key);
     }
 
