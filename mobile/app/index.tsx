@@ -645,7 +645,27 @@ export default function Home() {
 
       {peer ? (
         <>
-          <Text style={s.heading}>@{peer.username}</Text>
+          <View style={s.chatHeader}>
+            <Text style={s.heading}>@{peer.username}</Text>
+            <View style={s.callActions}>
+              <Pressable
+                style={s.iconButton}
+                accessibilityRole="button"
+                accessibilityLabel="Sesli arama"
+                disabled
+              >
+                <Text style={s.callIcon}>☎</Text>
+              </Pressable>
+              <Pressable
+                style={s.iconButton}
+                accessibilityRole="button"
+                accessibilityLabel="Görüntülü arama"
+                disabled
+              >
+                <Text style={s.videoIcon}>▣</Text>
+              </Pressable>
+            </View>
+          </View>
           <ScrollView
             style={s.chat}
             contentContainerStyle={{ paddingBottom: 12 }}
@@ -798,6 +818,35 @@ const s = StyleSheet.create({
     fontWeight: '800',
     color: '#202438',
     marginVertical: 10
+  },
+  chatHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2
+  },
+  callActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8
+  },
+  iconButton: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    backgroundColor: '#EDF2F4',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  callIcon: {
+    color: '#34495A',
+    fontSize: 23,
+    fontWeight: '700'
+  },
+  videoIcon: {
+    color: '#34495A',
+    fontSize: 20,
+    fontWeight: '700'
   },
   chat: {
     flex: 1,
