@@ -323,6 +323,52 @@ button{font-family:inherit}
  .callMedia{max-height:34dvh}
 }
 
+
+/* NOVA reference layout — mobile conversation and call screens */
+:root{--nova-ink:#263746;--nova-muted:#7d8791;--nova-accent:#6f8994;--nova-surface:#eef2f4;--nova-line:#dfe6e9}
+html,body{background:#fff;color:var(--nova-ink)}
+.shell{background:#fff;box-shadow:none;max-width:1120px}
+.top{height:112px;background:#fff!important;color:var(--nova-ink)!important;border-bottom:1px solid var(--nova-line);padding:20px 28px;align-items:center}
+.brand{font-size:40px;letter-spacing:2px;color:var(--nova-ink)}
+.sub{font-size:17px;color:var(--nova-muted);opacity:1}
+.chat{background:#f5f7f8}
+.chathead{min-height:104px;background:#fff;padding:16px 26px;border-bottom:1px solid var(--nova-line);gap:12px}
+.chathead button{background:var(--nova-surface);color:var(--nova-ink);border-radius:22px;min-width:64px;min-height:64px;padding:10px 14px;font-size:23px}
+#chatTitle{font-size:22px;font-weight:800;color:var(--nova-ink)}
+#chatSub{font-size:14px;color:var(--nova-muted)}
+.chatlog{background:#f5f7f8!important;background-image:none!important;padding:18px 24px}
+.bubble{background:#eaf0f2;border:1px solid #dce5e9;border-radius:24px;box-shadow:0 5px 14px #2437460a;padding:16px 18px;color:var(--nova-ink)}
+.bubble.mine{background:#eaf0f2;border-color:#dce5e9}
+.stamp{color:#85919a;font-size:11px}
+.composer{background:#fff;border-top:1px solid var(--nova-line);padding:14px 18px max(14px,env(safe-area-inset-bottom))}
+.composer-row{align-items:center;gap:12px}
+.composer-row textarea{border:1.5px solid #dce3e7;border-radius:30px;min-height:54px;padding:15px 20px;color:var(--nova-ink)}
+.composer-row #send{background:var(--nova-ink);color:#fff;border-radius:30px;min-width:94px;height:54px}
+.composer-row .plus-btn{background:var(--nova-surface);color:var(--nova-ink);width:54px;height:54px}
+#callPanel{background:#eef2f4;border:1px solid #dce5e9;border-radius:22px;padding:14px 16px;gap:10px;align-items:center}
+#callPanel button{background:#b42318;color:#fff;border-radius:18px;min-width:88px;min-height:58px;padding:10px 14px;white-space:nowrap;word-break:normal;overflow-wrap:normal;flex:0 0 auto}
+#callStatus{color:#526574;min-width:0;flex:1}
+#callMedia{border-radius:22px;overflow:hidden;background:#101b1a}
+#callMedia video{object-fit:cover}
+@media(max-width:720px){
+ .top{height:112px;padding:18px 24px}
+ .brand{font-size:40px}
+ .sub{font-size:16px}
+ .chathead{min-height:104px;padding:14px 16px;gap:8px}
+ .chathead button{min-width:58px;min-height:64px;padding:8px 10px;font-size:22px}
+ #chatTitle{font-size:20px}
+ .chatlog{padding:14px 16px;max-height:calc(var(--nova-visible-height,100dvh) - 340px)}
+ .bubble{max-width:88%;border-radius:24px;padding:15px 16px}
+ .composer{padding:12px 16px max(12px,env(safe-area-inset-bottom))}
+ .composer-row{gap:9px}
+ .composer-row .plus-btn{width:52px;height:52px;min-width:52px!important}
+ .composer-row #send{min-width:82px;height:52px;padding:10px 13px}
+ #callPanel{display:flex;flex-wrap:nowrap;padding:12px;gap:8px}
+ #callPanel button{min-width:76px;width:auto;max-width:92px;min-height:62px;padding:8px 10px;font-size:14px;white-space:normal;line-height:1.2}
+ #callStatus{font-size:14px;line-height:1.35}
+ #callMedia{width:100%;max-height:52vh}
+}
+
 </style></head>
 <body><main class="shell"><header class="top"><div><div class="brand">NOVA</div><div class="sub">Bağımsız mesajlaşma</div></div><div id="topRight" class="sub">Telefon numarası yok · E-posta yok</div></header>
 <section id="auth" class="auth"><h1>Mesajlaşmaya başla</h1><div class="muted">Kullanıcı adınla bağlan. Telefon numarası veya e-posta gerekmez.</div><div class="tabs"><button id="tabLogin" class="active">Giriş yap</button><button id="tabRegister">Hesap oluştur</button><button id="tabRecover">Kurtarma</button></div>
