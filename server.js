@@ -84,6 +84,34 @@ async function init() {
     CREATE INDEX IF NOT EXISTS messages_recipient_idx ON messages(recipient_id, created_at);
     CREATE INDEX IF NOT EXISTS messages_sender_idx ON messages(sender_id, created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
+    CREATE TABLE IF NOT EXISTS chat_groups (
+      id UUID PRIMARY KEY,
+      name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+      created_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS group_members (
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (group_id,user_id)
+    );
+    CREATE TABLE IF NOT EXISTS group_messages (
+      id UUID PRIMARY KEY,
+      group_id UUID NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertexts JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS group_messages_created_idx ON group_messages(group_id,created_at);
+    CREATE TABLE IF NOT EXISTS statuses (
+      id UUID PRIMARY KEY,
+      owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertexts JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS statuses_expiry_idx ON statuses(expires_at);
   `);
 }
 
@@ -281,6 +309,98 @@ app.post('/api/messages', auth, asyncRoute(async (req, res) => {
 app.post('/api/messages/:id/ack', auth, asyncRoute(async (req, res) => {
   await db.query('UPDATE messages SET delivered_at=COALESCE(delivered_at,now()) WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
+}));
+
+
+app.get('/api/groups', auth, asyncRoute(async (req, res) => {
+  const q = await db.query(
+    `SELECT g.id,g.name,g.created_at AS "createdAt",u.username AS "createdBy",
+            (SELECT count(*)::int FROM group_members gm2 WHERE gm2.group_id=g.id) AS "memberCount"
+     FROM chat_groups g JOIN group_members gm ON gm.group_id=g.id
+     JOIN users u ON u.id=g.created_by
+     WHERE gm.user_id=$1 ORDER BY g.created_at DESC`, [req.user.id]
+  );
+  res.json({ groups: q.rows });
+}));
+app.post('/api/groups', auth, asyncRoute(async (req, res) => {
+  const data = z.object({
+    name: z.string().trim().min(1).max(80),
+    members: z.array(usernameSchema).min(1).max(99)
+  }).parse(req.body);
+  const names = [...new Set([req.user.username, ...data.members.map(x => x.toLowerCase())])];
+  const found = await db.query('SELECT id,username FROM users WHERE username=ANY($1::text[])', [names]);
+  if (found.rowCount !== names.length) return res.status(400).json({ error: 'Üyelerden biri bulunamadı.' });
+  const id = randomUUID();
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('INSERT INTO chat_groups(id,name,created_by) VALUES($1,$2,$3)', [id,data.name,req.user.id]);
+    for (const member of found.rows) await client.query('INSERT INTO group_members(group_id,user_id) VALUES($1,$2)', [id,member.id]);
+    await client.query('COMMIT');
+  } catch (error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
+  res.status(201).json({ id,name:data.name,members:found.rows.map(x=>x.username) });
+}));
+app.get('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
+  const membership = await db.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2', [req.params.id,req.user.id]);
+  if (!membership.rowCount) return res.status(404).json({ error: 'Grup bulunamadı.' });
+  const q = await db.query(
+    `SELECT gm.id,u.username AS sender,gm.ciphertexts->>$2 AS ciphertext,gm.created_at AS "createdAt"
+     FROM group_messages gm JOIN users u ON u.id=gm.sender_id
+     WHERE gm.group_id=$1 AND gm.ciphertexts ? $2 ORDER BY gm.created_at DESC LIMIT 200`,
+    [req.params.id,req.user.id]
+  );
+  res.json({ messages:q.rows.reverse() });
+}));
+app.post('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
+  const data = z.object({ ciphertexts:z.record(z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length<=100) }).parse(req.body);
+  const members = await db.query('SELECT user_id FROM group_members WHERE group_id=$1', [req.params.id]);
+  if (!members.rowCount) return res.status(404).json({ error: 'Grup bulunamadı.' });
+  if (!members.rows.some(x=>x.user_id===req.user.id)) return res.status(403).json({ error: 'Bu grubun üyesi değilsiniz.' });
+  const allowed = new Set(members.rows.map(x=>x.user_id));
+  if (Object.keys(data.ciphertexts).length!==allowed.size || Object.keys(data.ciphertexts).some(x=>!allowed.has(x))) return res.status(400).json({ error: 'Her grup üyesi için ayrı şifreli mesaj gerekli.' });
+  const id=randomUUID();
+  const saved=await db.query('INSERT INTO group_messages(id,group_id,sender_id,ciphertexts) VALUES($1,$2,$3,$4::jsonb) RETURNING created_at',[id,req.params.id,req.user.id,JSON.stringify(data.ciphertexts)]);
+  for (const [userId,ciphertext] of Object.entries(data.ciphertexts)) {
+    const socket=sockets.get(userId);
+    if (socket?.readyState===WebSocket.OPEN) {
+      try { socket.send(JSON.stringify({type:'group_message',id,groupId:req.params.id,from:req.user.username,ciphertext,createdAt:saved.rows[0].created_at})); } catch {}
+    }
+  }
+  res.status(201).json({id,createdAt:saved.rows[0].created_at});
+}));
+app.get('/api/statuses', auth, asyncRoute(async (req, res) => {
+  await db.query('DELETE FROM statuses WHERE expires_at<=now()');
+  const q=await db.query(
+    `SELECT s.id,u.username AS owner,s.ciphertexts->>$1 AS ciphertext,
+            s.created_at AS "createdAt",s.expires_at AS "expiresAt"
+     FROM statuses s JOIN users u ON u.id=s.owner_id
+     WHERE s.expires_at>now() AND s.ciphertexts ? $1
+     ORDER BY s.created_at DESC LIMIT 500`,[req.user.id]
+  );
+  res.json({statuses:q.rows});
+}));
+app.post('/api/statuses', auth, asyncRoute(async (req, res) => {
+  const data=z.object({
+    ciphertexts:z.record(z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length>0&&Object.keys(x).length<=500),
+    durationHours:z.number().int().min(1).max(24).default(24)
+  }).parse(req.body);
+  const recipients=Object.keys(data.ciphertexts);
+  const found=await db.query('SELECT id FROM users WHERE id=ANY($1::uuid[])',[recipients]);
+  if(found.rowCount!==recipients.length) return res.status(400).json({error:'Durum alıcılarından biri bulunamadı.'});
+  const id=randomUUID();
+  const q=await db.query(
+    `INSERT INTO statuses(id,owner_id,ciphertexts,expires_at)
+     VALUES($1,$2,$3::jsonb,now()+($4::text||' hours')::interval)
+     RETURNING created_at,expires_at`,
+    [id,req.user.id,JSON.stringify(data.ciphertexts),data.durationHours]
+  );
+  res.status(201).json({id,createdAt:q.rows[0].created_at,expiresAt:q.rows[0].expires_at});
+}));
+app.delete('/api/statuses/:id', auth, asyncRoute(async (req, res) => {
+  const q=await db.query('DELETE FROM statuses WHERE id=$1 AND owner_id=$2 RETURNING id',[req.params.id,req.user.id]);
+  if(!q.rowCount) return res.status(404).json({error:'Durum bulunamadı.'});
+  res.json({ok:true});
 }));
 
 // Public profile link: browser fallback that opens the installed mobile app.
