@@ -246,7 +246,8 @@ app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
     `SELECT peer.username AS "username", latest.created_at AS "createdAt",
             CASE WHEN latest.sender_id=$1 THEN latest.sender_ciphertext ELSE latest.ciphertext END AS ciphertext,
             CASE WHEN latest.sender_id=$1 THEN true ELSE false END AS mine,
-            COALESCE(unread.count,0)::int AS unread
+            COALESCE(unread.count,0)::int AS unread,
+            (sockets.has(peer.id)) AS "isOnline"
      FROM (
        SELECT DISTINCT CASE WHEN sender_id=$1 THEN recipient_id ELSE sender_id END AS peer_id
        FROM messages WHERE sender_id=$1 OR recipient_id=$1
@@ -274,7 +275,7 @@ app.get('/api/conversations/:username/messages', auth, asyncRoute(async (req, re
     `SELECT m.id, CASE WHEN m.sender_id=$1 THEN m.sender_ciphertext ELSE m.ciphertext END AS ciphertext,
             CASE WHEN m.sender_id=$1 THEN true ELSE false END AS mine,
             CASE WHEN m.sender_id=$1 THEN $2 ELSE $3 END AS "from",
-            m.created_at AS "createdAt"
+            m.created_at AS "createdAt", m.delivered_at AS "deliveredAt"
      FROM messages m
      WHERE (m.sender_id=$1 AND m.recipient_id=$4) OR (m.sender_id=$4 AND m.recipient_id=$1)
      ORDER BY m.created_at DESC LIMIT 200`,
