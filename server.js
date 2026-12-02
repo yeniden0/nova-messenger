@@ -341,6 +341,12 @@ app.post('/api/groups', auth, asyncRoute(async (req, res) => {
   finally { client.release(); }
   res.status(201).json({ id,name:data.name,members:found.rows.map(x=>x.username) });
 }));
+app.get('/api/groups/:id/members', auth, asyncRoute(async (req,res)=>{
+ const membership=await db.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
+ if(!membership.rowCount)return res.status(404).json({error:'Grup bulunamadı.'});
+ const q=await db.query('SELECT u.id,u.username,u.public_key AS "publicKey" FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=$1 ORDER BY gm.joined_at',[req.params.id]);
+ res.json({members:q.rows});
+}));
 app.get('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
   const membership = await db.query('SELECT 1 FROM group_members WHERE group_id=$1 AND user_id=$2', [req.params.id,req.user.id]);
   if (!membership.rowCount) return res.status(404).json({ error: 'Grup bulunamadı.' });
