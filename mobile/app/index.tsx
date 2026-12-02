@@ -690,15 +690,15 @@ const s = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: '#F7F8FA',
-    paddingHorizontal: 24,
-    paddingTop: Platform.OS === 'ios' ? 72 : 46,
-    paddingBottom: 28
+    paddingHorizontal: 22,
+    paddingTop: Platform.OS === 'ios' ? 64 : 42,
+    paddingBottom: 22
   },
   logo: {
-    fontSize: 34,
+    fontSize: 32,
     fontWeight: '900',
     color: '#263746',
-    letterSpacing: 3
+    letterSpacing: 2.8
   },
   tagline: { color: '#6F8994', marginBottom: 30,
     marginTop: 5,
@@ -715,33 +715,39 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     marginBottom: 22,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    paddingHorizontal: 12
+    backgroundColor: '#EEF2F4',
+    borderRadius: 15,
+    padding: 4
   },
   tab: {
-    paddingVertical: 10,
-    color: '#687086',
-    fontWeight: '600'
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    color: '#71808A',
+    fontWeight: '650',
+    textAlign: 'center'
   },
   activeTab: {
-    color: '#5268ee',
-    borderBottomWidth: 2,
-    borderBottomColor: '#6F8994'
+    color: '#263746',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 11,
+    overflow: 'hidden'
   },
   input: {
     backgroundColor: '#fff',
     borderWidth: 1,
-    borderColor: '#E1E7EA',
-    borderRadius: 14,
-    padding: 16,
+    borderColor: '#DFE6E9',
+    borderRadius: 13,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+    minHeight: 52,
     marginBottom: 12,
-    color: '#202438'
+    color: '#263746',
+    fontSize: 15
   },
   button: {
-    backgroundColor: '#38566A',
+    backgroundColor: '#6F8994',
     padding: 15,
-    borderRadius: 14,
+    borderRadius: 13,
     alignItems: 'center',
     marginTop: 10,
     minHeight: 52,
@@ -778,10 +784,10 @@ const s = StyleSheet.create({
     paddingVertical: 16,
     paddingHorizontal: 2
   },
-  link: { color: '#5268ee', fontWeight: '700' },
+  link: { color: '#536F7C', fontWeight: '700' },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   smallButton: {
-    backgroundColor: '#5268ee',
+    backgroundColor: '#6F8994',
     borderRadius: 13,
     paddingHorizontal: 18,
     paddingVertical: 15,
@@ -795,7 +801,7 @@ const s = StyleSheet.create({
   },
   chat: {
     flex: 1,
-    backgroundColor: '#F1F4F5',
+    backgroundColor: '#F4F6F7',
     borderRadius: 18,
     padding: 12,
     borderWidth: 1,
@@ -807,8 +813,8 @@ const s = StyleSheet.create({
     borderRadius: 13,
     marginVertical: 4
   },
-  mine: { alignSelf: 'flex-end', backgroundColor: '#EAF0F2' },
-  theirs: { alignSelf: 'flex-start', backgroundColor: '#fff' },
+  mine: { alignSelf: 'flex-end', backgroundColor: '#EAF0F2', borderWidth: 1, borderColor: '#DFE7EA' },
+  theirs: { alignSelf: 'flex-start', backgroundColor: '#fff', borderWidth: 1, borderColor: '#E8EDF0' },
   messageText: { color: '#202438', fontSize: 15 },
   sendRow: {
     flexDirection: 'row',
