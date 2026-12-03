@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       submit_to_testflight:
-        description: "Build and submit the iOS app to TestFlight"
+        description: "Also submit the iOS app to TestFlight (requires App Store Connect credentials)"
         required: true
         type: boolean
-        default: true
+        default: false
 
 jobs:
   ios-testflight:
@@ -34,11 +34,19 @@ jobs:
         env:
           EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
 
+      - name: Verify Expo authentication
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::GitHub Actions secret EXPO_TOKEN is missing. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
       - name: Build iOS and submit to TestFlight
         if: ${{ inputs.submit_to_testflight }}
         working-directory: mobile
-        run: |
-          eas build --platform ios --profile testflight --non-interactive --auto-submit
+        run: eas build --platform ios --profile testflight --non-interactive --auto-submit
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
