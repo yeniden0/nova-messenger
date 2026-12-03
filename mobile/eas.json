@@ -6,7 +6,10 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://nova-messenger-production-1bf435c7.up.railway.app"
+      }
     },
     "preview": {
       "distribution": "internal",
@@ -15,6 +18,9 @@
       },
       "ios": {
         "simulator": true
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://nova-messenger-production-1bf435c7.up.railway.app"
       }
     },
     "testflight": {
@@ -22,11 +28,17 @@
       "autoIncrement": true,
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://nova-messenger-production-1bf435c7.up.railway.app"
       }
     },
     "production": {
       "distribution": "store",
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://nova-messenger-production-1bf435c7.up.railway.app"
+      }
     }
   },
   "submit": {
