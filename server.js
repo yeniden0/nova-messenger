@@ -4,7 +4,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { Pool } from 'pg';
 import argon2 from 'argon2';
-import { randomBytes, createHash, randomUUID } from 'node:crypto';
+import { randomBytes, createHash, createHmac, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
 
@@ -19,7 +19,41 @@ const db = new Pool({
   connectionTimeoutMillis: 10000
 });
 const hash = value => createHash('sha256').update(value).digest('hex');
+
 const newToken = () => randomBytes(32).toString('base64url');
+const awsEncode = value => encodeURIComponent(value).replace(/[!'()*]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+const awsHmac = (key, value, encoding) => createHmac('sha256', key).update(value).digest(encoding);
+function presignMediaUrl(method, objectKey, expires = 900) {
+  const endpoint = process.env.S3_ENDPOINT;
+  const bucket = process.env.S3_BUCKET;
+  const accessKey = process.env.S3_ACCESS_KEY_ID;
+  const secretKey = process.env.S3_SECRET_ACCESS_KEY;
+  const region = process.env.S3_REGION || 'auto';
+  if (!endpoint || !bucket || !accessKey || !secretKey) throw Object.assign(new Error('Medya depolama henüz yapılandırılmadı.'), { status: 503 });
+  const base = new URL(endpoint);
+  const host = process.env.S3_URL_STYLE === 'virtual-host' ? bucket + '.' + base.host : base.host;
+  const path = (process.env.S3_URL_STYLE === 'virtual-host' ? '' : '/' + awsEncode(bucket)) + '/' + objectKey.split('/').map(awsEncode).join('/');
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\\.\\d{3}/g, '');
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = dateStamp + '/' + region + '/s3/aws4_request';
+  const params = {
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': accessKey + '/' + scope,
+    'X-Amz-Date': amzDate,
+    'X-Amz-Expires': String(expires),
+    'X-Amz-SignedHeaders': 'host'
+  };
+  const canonicalQuery = Object.keys(params).sort().map(k => awsEncode(k) + '=' + awsEncode(params[k])).join('&');
+  const canonicalRequest = method + '\\n' + path + '\\n' + canonicalQuery + '\\nhost:' + host + '\\n\\nhost\\nUNSIGNED-PAYLOAD';
+  const stringToSign = 'AWS4-HMAC-SHA256\\n' + amzDate + '\\n' + scope + '\\n' + createHash('sha256').update(canonicalRequest).digest('hex');
+  const kDate = awsHmac('AWS4' + secretKey, dateStamp);
+  const kRegion = awsHmac(kDate, region);
+  const kService = awsHmac(kRegion, 's3');
+  const kSigning = awsHmac(kService, 'aws4_request');
+  const signature = awsHmac(kSigning, stringToSign, 'hex');
+  return 'https://' + host + path + '?' + canonicalQuery + '&X-Amz-Signature=' + signature;
+}
 const sockets = new Map();
 const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
 const passwordSchema = z.string().min(6).max(200);
@@ -83,6 +117,20 @@ async function init() {
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS messages_recipient_idx ON messages(recipient_id, created_at);
     CREATE INDEX IF NOT EXISTS messages_sender_idx ON messages(sender_id, created_at);
+    CREATE TABLE IF NOT EXISTS media_attachments (
+      id UUID PRIMARY KEY,
+      sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      object_key TEXT UNIQUE NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      media_type TEXT NOT NULL CHECK (media_type IN ('image','video')),
+      size_bytes BIGINT NOT NULL,
+      duration_seconds DOUBLE PRECISION,
+      completed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS media_attachments_recipient_idx ON media_attachments(recipient_id,created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
     CREATE TABLE IF NOT EXISTS chat_groups (
       id UUID PRIMARY KEY,
@@ -290,7 +338,58 @@ app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
   if (!q.rowCount) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
   res.json(q.rows[0]);
 }));
-app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
+
+app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
+  const data = z.object({
+    to: usernameSchema,
+    fileName: z.string().trim().min(1).max(255),
+    mimeType: z.string().min(3).max(120),
+    mediaType: z.enum(['image','video']),
+    sizeBytes: z.number().int().positive(),
+    durationSeconds: z.number().finite().positive().optional()
+  }).parse(req.body);
+  const maxBytes = data.mediaType === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
+  if (data.sizeBytes > maxBytes) return res.status(413).json({ error: data.mediaType === 'video' ? 'Video en fazla 100 MB olabilir.' : 'Fotoğraf en fazla 25 MB olabilir.' });
+  const allowedMime = data.mediaType === 'video'
+    ? /^video\\/(mp4|quicktime|webm|3gpp|x-m4v)$/i
+    : /^image\\/(jpeg|png|webp|heic|heif|avif)$/i;
+  if (!allowedMime.test(data.mimeType)) return res.status(400).json({ error: 'Desteklenmeyen medya biçimi.' });
+  const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
+  if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
+  if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize medya gönderemezsiniz.' });
+  const id = randomUUID();
+  const objectKey = 'media/' + id + '.bin';
+  await db.query(
+    'INSERT INTO media_attachments(id,sender_id,recipient_id,object_key,file_name,mime_type,media_type,size_bytes,duration_seconds) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+    [id,req.user.id,recipient.rows[0].id,objectKey,data.fileName,data.mimeType,data.mediaType,data.sizeBytes,data.durationSeconds || null]
+  );
+  res.status(201).json({ id, uploadUrl: presignMediaUrl('PUT',objectKey,900), objectKey });
+}));
+app.post('/api/media/:id/complete', auth, asyncRoute(async (req,res) => {
+  const q = await db.query('SELECT object_key FROM media_attachments WHERE id=$1 AND sender_id=$2', [req.params.id,req.user.id]);
+  if (!q.rowCount) return res.status(404).json({error:'Medya yüklemesi bulunamadı.'});
+  const check = await fetch(presignMediaUrl('HEAD',q.rows[0].object_key,60), { method:'HEAD' });
+  if (!check.ok) return res.status(400).json({error:'Medya dosyası depolamaya ulaşmadı.'});
+  await db.query('UPDATE media_attachments SET completed_at=COALESCE(completed_at,now()) WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
+  res.json({ok:true});
+}));
+app.get('/api/media/:id', auth, asyncRoute(async (req,res) => {
+  const q = await db.query(
+    'SELECT object_key,file_name AS "fileName",mime_type AS "mimeType",media_type AS "mediaType",size_bytes AS "sizeBytes",duration_seconds AS "durationSeconds" FROM media_attachments WHERE id=$1 AND (sender_id=$2 OR recipient_id=$2) AND completed_at IS NOT NULL',
+    [req.params.id,req.user.id]
+  );
+  if (!q.rowCount) return res.status(404).json({error:'Medya bulunamadı veya henüz hazır değil.'});
+  const item=q.rows[0];
+  res.json({...item,downloadUrl:presignMediaUrl('GET',item.object_key,900)});
+}));
+app.delete('/api/media/:id', auth, asyncRoute(async (req,res) => {
+  const q=await db.query('SELECT object_key FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
+  if(!q.rowCount)return res.json({ok:true});
+  try{await fetch(presignMediaUrl('DELETE',q.rows[0].object_key,60),{method:'DELETE'})}catch{}
+  await db.query('DELETE FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
+  res.json({ok:true});
+}));
+\napp.get('/api/conversations', auth, asyncRoute(async (req, res) => {
   const q = await db.query(
     `SELECT peer.username AS "username", latest.created_at AS "createdAt",
             CASE WHEN latest.sender_id=$1 THEN latest.sender_ciphertext ELSE latest.ciphertext END AS ciphertext,
