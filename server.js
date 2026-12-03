@@ -45,8 +45,8 @@ function presignMediaUrl(method, objectKey, expires = 900) {
     'X-Amz-SignedHeaders': 'host'
   };
   const canonicalQuery = Object.keys(params).sort().map(k => awsEncode(k) + '=' + awsEncode(params[k])).join('&');
-  const canonicalRequest = method + '\\n' + path + '\\n' + canonicalQuery + '\\nhost:' + host + '\\n\\nhost\\nUNSIGNED-PAYLOAD';
-  const stringToSign = 'AWS4-HMAC-SHA256\\n' + amzDate + '\\n' + scope + '\\n' + createHash('sha256').update(canonicalRequest).digest('hex');
+  const canonicalRequest = method + '\n' + path + '\n' + canonicalQuery + '\nhost:' + host + '\n\nhost\nUNSIGNED-PAYLOAD';
+  const stringToSign = 'AWS4-HMAC-SHA256\n' + amzDate + '\n' + scope + '\n' + createHash('sha256').update(canonicalRequest).digest('hex');
   const kDate = awsHmac('AWS4' + secretKey, dateStamp);
   const kRegion = awsHmac(kDate, region);
   const kService = awsHmac(kRegion, 's3');
