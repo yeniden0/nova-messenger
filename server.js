@@ -397,7 +397,8 @@ app.delete('/api/media/:id', auth, asyncRoute(async (req,res) => {
   await db.query('DELETE FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
   res.json({ok:true});
 }));
-\napp.get('/api/conversations', auth, asyncRoute(async (req, res) => {
+
+app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
   const q = await db.query(
     `SELECT peer.username AS "username", latest.created_at AS "createdAt",
             CASE WHEN latest.sender_id=$1 THEN latest.sender_ciphertext ELSE latest.ciphertext END AS ciphertext,
