@@ -132,6 +132,35 @@ async function init() {
       expires_at TIMESTAMPTZ NOT NULL
     );
     CREATE INDEX IF NOT EXISTS statuses_expiry_idx ON statuses(expires_at);
+    CREATE TABLE IF NOT EXISTS discover_posts (
+      id UUID PRIMARY KEY,
+      author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      caption TEXT NOT NULL DEFAULT '',
+      media_data TEXT NOT NULL,
+      media_type TEXT NOT NULL CHECK (media_type IN ('image','video')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS discover_posts_created_idx ON discover_posts(created_at DESC);
+    CREATE TABLE IF NOT EXISTS discover_likes (
+      post_id UUID NOT NULL REFERENCES discover_posts(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(post_id,user_id)
+    );
+    CREATE TABLE IF NOT EXISTS discover_boosts (
+      post_id UUID NOT NULL REFERENCES discover_posts(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(post_id,user_id)
+    );
+    CREATE TABLE IF NOT EXISTS discover_comments (
+      id UUID PRIMARY KEY,
+      post_id UUID NOT NULL REFERENCES discover_posts(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1000),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS discover_comments_post_idx ON discover_comments(post_id,created_at);
   `);
 }
 
@@ -479,6 +508,69 @@ app.delete('/api/statuses/:id', auth, asyncRoute(async (req, res) => {
   const q=await db.query('DELETE FROM statuses WHERE id=$1 AND owner_id=$2 RETURNING id',[req.params.id,req.user.id]);
   if(!q.rowCount) return res.status(404).json({error:'Durum bulunamadı.'});
   res.json({ok:true});
+}));
+
+// NOVA Keşfet: public-feed posts with independent like and eye-support toggles.
+app.get('/api/discover/posts', auth, asyncRoute(async(req,res)=>{
+ const q=await db.query(`
+  SELECT p.id,p.caption,p.media_data AS "mediaData",p.media_type AS "mediaType",
+         p.created_at AS "createdAt",u.username AS author,
+         (SELECT count(*)::int FROM discover_likes l WHERE l.post_id=p.id) AS "likeCount",
+         (SELECT count(*)::int FROM discover_boosts b WHERE b.post_id=p.id) AS "boostCount",
+         (SELECT count(*)::int FROM discover_comments c WHERE c.post_id=p.id) AS "commentCount",
+         EXISTS(SELECT 1 FROM discover_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS "liked",
+         EXISTS(SELECT 1 FROM discover_boosts b WHERE b.post_id=p.id AND b.user_id=$1) AS "boosted"
+  FROM discover_posts p JOIN users u ON u.id=p.author_id
+  ORDER BY ((SELECT count(*) FROM discover_boosts b WHERE b.post_id=p.id)*3 +
+            (SELECT count(*) FROM discover_likes l WHERE l.post_id=p.id)) DESC,
+           p.created_at DESC LIMIT 100`,[req.user.id]);
+ const ids=q.rows.map(x=>x.id);
+ let comments=[];
+ if(ids.length) comments=(await db.query(`
+  SELECT c.id,c.post_id AS "postId",c.body,u.username AS author,c.created_at AS "createdAt"
+  FROM discover_comments c JOIN users u ON u.id=c.user_id
+  WHERE c.post_id=ANY($1::uuid[]) ORDER BY c.created_at ASC`,[ids])).rows;
+ res.json({posts:q.rows.map(p=>({...p,comments:comments.filter(c=>c.postId===p.id)}))});
+}));
+app.post('/api/discover/posts', auth, asyncRoute(async(req,res)=>{
+ const data=z.object({
+  caption:z.string().max(2000).default(''),
+  mediaData:z.string().min(100).max(8_500_000),
+  mediaType:z.enum(['image','video'])
+ }).parse(req.body);
+ const match=data.mediaData.match(/^data:(image\\/(?:jpeg|png|webp|gif)|video\\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/=]+)$/);
+ if(!match)return res.status(400).json({error:'Yalnızca JPEG, PNG, WEBP, GIF, MP4, WEBM veya MOV yüklenebilir.'});
+ if(Buffer.byteLength(match[2],'base64')>6*1024*1024)return res.status(413).json({error:'Paylaşım dosyası en fazla 6 MB olabilir.'});
+ if((data.mediaType==='image')!==match[1].startsWith('image/'))return res.status(400).json({error:'Dosya türü ile medya türü uyuşmuyor.'});
+ const id=randomUUID();
+ const q=await db.query('INSERT INTO discover_posts(id,author_id,caption,media_data,media_type) VALUES($1,$2,$3,$4,$5) RETURNING created_at',[id,req.user.id,data.caption,data.mediaData,data.mediaType]);
+ res.status(201).json({id,createdAt:q.rows[0].created_at});
+}));
+app.post('/api/discover/posts/:id/like', auth, asyncRoute(async(req,res)=>{
+ const exists=await db.query('SELECT 1 FROM discover_posts WHERE id=$1',[req.params.id]);
+ if(!exists.rowCount)return res.status(404).json({error:'Paylaşım bulunamadı.'});
+ const q=await db.query('DELETE FROM discover_likes WHERE post_id=$1 AND user_id=$2 RETURNING post_id',[req.params.id,req.user.id]);
+ const active=!q.rowCount;
+ if(active)await db.query('INSERT INTO discover_likes(post_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[req.params.id,req.user.id]);
+ const count=await db.query('SELECT count(*)::int AS count FROM discover_likes WHERE post_id=$1',[req.params.id]);
+ res.json({active,count:count.rows[0].count});
+}));
+app.post('/api/discover/posts/:id/boost', auth, asyncRoute(async(req,res)=>{
+ const exists=await db.query('SELECT 1 FROM discover_posts WHERE id=$1',[req.params.id]);
+ if(!exists.rowCount)return res.status(404).json({error:'Paylaşım bulunamadı.'});
+ const q=await db.query('DELETE FROM discover_boosts WHERE post_id=$1 AND user_id=$2 RETURNING post_id',[req.params.id,req.user.id]);
+ const active=!q.rowCount;
+ if(active)await db.query('INSERT INTO discover_boosts(post_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[req.params.id,req.user.id]);
+ const count=await db.query('SELECT count(*)::int AS count FROM discover_boosts WHERE post_id=$1',[req.params.id]);
+ res.json({active,count:count.rows[0].count});
+}));
+app.post('/api/discover/posts/:id/comments', auth, asyncRoute(async(req,res)=>{
+ const data=z.object({body:z.string().trim().min(1).max(1000)}).parse(req.body);
+ const exists=await db.query('SELECT 1 FROM discover_posts WHERE id=$1',[req.params.id]);
+ if(!exists.rowCount)return res.status(404).json({error:'Paylaşım bulunamadı.'});
+ const id=randomUUID();
+ const q=await db.query('INSERT INTO discover_comments(id,post_id,user_id,body) VALUES($1,$2,$3,$4) RETURNING created_at',[id,req.params.id,req.user.id,data.body]);
+ res.status(201).json({id,body:data.body,author:req.user.username,createdAt:q.rows[0].created_at});
 }));
 
 // Public profile link: browser fallback that opens the installed mobile app.
