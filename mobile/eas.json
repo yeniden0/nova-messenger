@@ -26,9 +26,6 @@
     "testflight": {
       "distribution": "store",
       "autoIncrement": true,
-      "android": {
-        "buildType": "app-bundle"
-      },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://nova-messenger-production-1bf435c7.up.railway.app"
       }
@@ -39,13 +36,23 @@
       "env": {
         "EXPO_PUBLIC_API_URL": "https://nova-messenger-production-1bf435c7.up.railway.app"
       }
+    },
+    "googlePlayInternal": {
+      "distribution": "store",
+      "autoIncrement": true,
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://nova-messenger-production-1bf435c7.up.railway.app"
+      }
     }
   },
   "submit": {
     "googlePlayInternal": {
       "android": {
         "track": "internal",
-        "releaseStatus": "draft"
+        "releaseStatus": "completed"
       }
     }
   }
