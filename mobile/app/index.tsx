@@ -109,7 +109,7 @@ export default function Home() {
       const uploadUri = kind === 'video'
         ? await VideoCompressor.compress(asset.uri, { compressionMethod: 'auto', preserveMetadata: false }, () => {})
         : await ImageCompressor.compress(asset.uri, { compressionMethod: 'auto', maxWidth: 2560, maxHeight: 2560, quality: 0.85 });
-      const fileInfo = await FileSystem.getInfoAsync(uploadUri, { size: true });
+      const fileInfo = await FileSystem.getInfoAsync(uploadUri);
       const size = fileInfo.exists && 'size' in fileInfo ? fileInfo.size : (asset.fileSize || 0);
       const max = kind === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
       if (!size || size > max) throw new Error(kind === 'video' ? 'Otomatik sıkıştırma sonrasında video 100 MB sınırını aşıyor.' : 'Optimize edilen fotoğraf 25 MB sınırını aşıyor.');
