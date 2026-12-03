@@ -541,66 +541,48 @@ export default function Home() {
   if (!me) {
     return (
       <KeyboardAvoidingView
-        style={s.root}
+        style={s.authRoot}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Text style={s.logo}>NOVA</Text>
-        <Text style={s.tagline}>Telefon numarası yok. E-posta yok.</Text>
+        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NOVA</Text></View>
+        <View style={s.authContent}>
+          <Text style={s.authTitle}>{screen === 'recover' ? 'Hesabını kurtar' : screen === 'register' ? 'NOVA’ya katıl' : 'Sohbetlerin, özel kalsın.'}</Text>
+          <Text style={s.authSubtitle}>{screen === 'recover' ? 'Hesabını açarken oluşturduğun kurtarma anahtarını gir.' : screen === 'register' ? 'Telefon numarası yok. E-posta yok. Sadece NOVA.' : 'Bağlantıda kalmanın daha sakin ve güvenli yolu.'}</Text>
 
-        <View style={s.tabs}>
-          <Text onPress={() => setScreen('login')} style={[s.tab, screen === 'login' && s.activeTab]}>Giriş</Text>
-          <Text onPress={() => setScreen('register')} style={[s.tab, screen === 'register' && s.activeTab]}>Hesap oluştur</Text>
-          <Text onPress={() => setScreen('recover')} style={[s.tab, screen === 'recover' && s.activeTab]}>Kurtarma</Text>
+          <View style={s.fieldGroup}>
+            <Text style={s.fieldLabel}>Kullanıcı adı</Text>
+            <TextInput style={s.input} placeholder="Kullanıcı adını gir" autoCapitalize="none" autoCorrect={false} value={username} onChangeText={setUsername} />
+          </View>
+
+          {screen === 'recover' ? (
+            <>
+              <View style={s.fieldGroup}>
+                <Text style={s.fieldLabel}>Kurtarma anahtarı</Text>
+                <TextInput style={s.input} placeholder="Tek kullanımlık kurtarma anahtarın" autoCapitalize="none" value={recoveryKeyInput} onChangeText={setRecoveryKeyInput} />
+              </View>
+              <View style={s.recoveryNotice}><Text style={s.recoveryNoticeText}>Kurtarma anahtarın değiştirilemez. Güvenli bir yerde sakla.</Text></View>
+              <View style={s.fieldGroup}>
+                <Text style={s.fieldLabel}>Yeni şifre</Text>
+                <TextInput style={s.input} placeholder="Yeni şifreni gir" secureTextEntry value={newPassword} onChangeText={setNewPassword} />
+              </View>
+            </>
+          ) : (
+            <View style={s.fieldGroup}>
+              <Text style={s.fieldLabel}>Şifre</Text>
+              <TextInput style={s.input} placeholder="Şifreni gir" secureTextEntry value={password} onChangeText={setPassword} />
+            </View>
+          )}
+
+          <Pressable style={s.button} onPress={screen === 'register' ? register : screen === 'recover' ? recover : login}>
+            <Text style={s.buttonText}>{screen === 'register' ? 'Hesap oluştur' : screen === 'recover' ? 'Kurtarma anahtarını doğrula' : 'Giriş yap'}</Text>
+          </Pressable>
+          <View style={s.authLinks}>
+            <Pressable onPress={() => setScreen('login')}><Text style={s.authLink}>Giriş yap</Text></Pressable>
+            <Pressable onPress={() => setScreen('register')}><Text style={s.authLink}>Hesap oluştur</Text></Pressable>
+            <Pressable onPress={() => setScreen('recover')}><Text style={s.authLink}>Kurtarma anahtarı</Text></Pressable>
+          </View>
         </View>
-
-        <TextInput
-          style={s.input}
-          placeholder="Kullanıcı adı"
-          autoCapitalize="none"
-          autoCorrect={false}
-          value={username}
-          onChangeText={setUsername}
-        />
-
-        {screen !== 'recover' ? (
-          <TextInput
-            style={s.input}
-            placeholder="Şifre (en az 6 karakter)"
-            secureTextEntry
-            value={password}
-            onChangeText={setPassword}
-          />
-        ) : (
-          <>
-            <TextInput
-              style={s.input}
-              placeholder="Kurtarma anahtarı"
-              autoCapitalize="none"
-              value={recoveryKeyInput}
-              onChangeText={setRecoveryKeyInput}
-            />
-            <TextInput
-              style={s.input}
-              placeholder="Yeni şifre (en az 6 karakter)"
-              secureTextEntry
-              value={newPassword}
-              onChangeText={setNewPassword}
-            />
-          </>
-        )}
-
-        <Pressable
-          style={s.button}
-          onPress={screen === 'register' ? register : screen === 'recover' ? recover : login}
-        >
-          <Text style={s.buttonText}>
-            {screen === 'register' ? 'Hesap oluştur' : screen === 'recover' ? 'Hesabı kurtar' : 'Giriş yap'}
-          </Text>
-        </Pressable>
-
-        <Text style={s.note}>
-          Kullanıcı adı 3–24 karakter; şifre en az 6 karakter olmalıdır.
-        </Text>
+        <Text style={s.authFooter}>Telefon numarası yok. E-posta yok. Sadece NOVA.</Text>
       </KeyboardAvoidingView>
     );
   }
@@ -611,23 +593,19 @@ export default function Home() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={s.top}>
-        <View>
-          <Text style={s.logo}>NOVA</Text>
-          <Text style={s.small}>@{me.username}</Text>
-        </View>
-        <Pressable onPress={logout}>
-          <Text style={s.logout}>Çıkış</Text>
-        </Pressable>
+        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NOVA</Text></View>
+        <Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable>
+      </View>
+
+      <View style={s.messagesTitleRow}>
+        <View><Text style={s.messagesTitle}>Mesajlar</Text><Text style={s.small}>@{me.username}</Text></View>
+        <Pressable style={s.newChatButton} onPress={() => setPeer(null)}><Text style={s.newChatPlus}>＋</Text></Pressable>
       </View>
 
       <View style={s.shareRow}>
-        <Text style={s.small}>Kişisel bağlantın hazır</Text>
-        <Pressable
-          onPress={() => Share.share({
-            message: `NOVA'da benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}`
-          })}
-        >
-          <Text style={s.link}>Bağlantıyı paylaş</Text>
+        <Text style={s.small}>Kişisel bağlantın</Text>
+        <Pressable onPress={() => Share.share({ message: `NOVA'da benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}` })}>
+          <Text style={s.link}>Paylaş</Text>
         </Pressable>
       </View>
 
@@ -713,159 +691,50 @@ export default function Home() {
 }
 
 const s = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: '#F7F8FA',
-    paddingHorizontal: 22,
-    paddingTop: Platform.OS === 'ios' ? 64 : 42,
-    paddingBottom: 22
-  },
-  logo: {
-    fontSize: 32,
-    fontWeight: '900',
-    color: '#263746',
-    letterSpacing: 2.8
-  },
-  tagline: { color: '#6F8994', marginBottom: 30,
-    marginTop: 5,
-    fontSize: 14,
-    letterSpacing: 0.2 },
-  title: {
-    fontSize: 26,
-    fontWeight: '800',
-    marginVertical: 18,
-    color: '#263746'
-  },
-  body: { color: '#536875', lineHeight: 22 },
-  tabs: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 22,
-    backgroundColor: '#EEF2F4',
-    borderRadius: 15,
-    padding: 4
-  },
-  tab: {
-    paddingVertical: 11,
-    paddingHorizontal: 10,
-    color: '#71808A',
-    fontWeight: '650',
-    textAlign: 'center'
-  },
-  activeTab: {
-    color: '#263746',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 11,
-    overflow: 'hidden'
-  },
-  input: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#DFE6E9',
-    borderRadius: 13,
-    paddingHorizontal: 16,
-    paddingVertical: 15,
-    minHeight: 52,
-    marginBottom: 12,
-    color: '#263746',
-    fontSize: 15
-  },
-  button: {
-    backgroundColor: '#6F8994',
-    padding: 15,
-    borderRadius: 13,
-    alignItems: 'center',
-    marginTop: 10,
-    minHeight: 52,
-    justifyContent: 'center'
-  },
-  buttonText: { color: '#fff', fontWeight: '800' },
-  note: {
-    color: '#82919A',
-    fontSize: 11,
-    marginTop: 22,
-    lineHeight: 18,
-    textAlign: 'center'
-  },
-  keyBox: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dfe3ed',
-    marginVertical: 18
-  },
-  keyText: { color: '#202438', fontSize: 16, fontWeight: '700' },
-  top: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center'
-  },
-  small: { color: '#687086', fontSize: 13 },
-  logout: { color: '#d34d4d', fontWeight: '700', padding: 10 },
-  shareRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 2
-  },
-  link: { color: '#536F7C', fontWeight: '700' },
-  searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  smallButton: {
-    backgroundColor: '#6F8994',
-    borderRadius: 13,
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-    marginBottom: 10
-  },
-  heading: {
-    fontSize: 19,
-    fontWeight: '800',
-    color: '#202438',
-    marginVertical: 10
-  },
-  chatHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 2
-  },
-  callActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8
-  },
-  iconButton: {
-    width: 58,
-    height: 58,
-    borderRadius: 18,
-    backgroundColor: '#EEF2F4',
-    alignItems: 'center',
-    justifyContent: 'center'
-  },
-  chat: {
-    flex: 1,
-    backgroundColor: '#F4F6F7',
-    borderRadius: 18,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E7ECEF'
-  },
-  bubble: {
-    maxWidth: '85%',
-    padding: 11,
-    borderRadius: 13,
-    marginVertical: 4
-  },
-  mine: { alignSelf: 'flex-end', backgroundColor: '#EAF0F2', borderWidth: 1, borderColor: '#DFE7EA' },
-  theirs: { alignSelf: 'flex-start', backgroundColor: '#fff', borderWidth: 1, borderColor: '#E8EDF0' },
-  messageText: { color: '#202438', fontSize: 15 },
-  sendRow: {
-    flexDirection: 'row',
-    gap: 8,
-    alignItems: 'flex-end',
-    marginTop: 10
-  },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center' }
+  root:{flex:1,backgroundColor:'#FFFFFF',paddingHorizontal:20,paddingTop:Platform.OS==='ios'?60:38,paddingBottom:18},
+  authRoot:{flex:1,backgroundColor:'#F7F8FA',paddingHorizontal:28,paddingTop:Platform.OS==='ios'?74:48,paddingBottom:26,justifyContent:'space-between'},
+  authBrand:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:10},
+  brandDot:{width:12,height:12,borderRadius:6,backgroundColor:'#38586B'},
+  logo:{fontSize:32,fontWeight:'850',color:'#263746',letterSpacing:1.4},
+  authContent:{width:'100%',marginTop:40},
+  authTitle:{fontSize:34,lineHeight:42,fontWeight:'800',letterSpacing:-.8,color:'#263746',marginBottom:14},
+  authSubtitle:{fontSize:16,lineHeight:25,color:'#718B98',marginBottom:42},
+  fieldGroup:{marginBottom:18},
+  fieldLabel:{fontSize:14,fontWeight:'600',color:'#718B98',marginBottom:8},
+  tagline:{color:'#718B98',marginBottom:30,marginTop:5,fontSize:14},
+  title:{fontSize:26,fontWeight:'800',marginVertical:18,color:'#263746'},
+  body:{color:'#536875',lineHeight:22},
+  input:{backgroundColor:'#FFFFFF',borderWidth:1,borderColor:'#DFE6E9',borderRadius:14,paddingHorizontal:16,paddingVertical:16,minHeight:58,marginBottom:0,color:'#263746',fontSize:16},
+  button:{backgroundColor:'#38586B',paddingHorizontal:20,paddingVertical:20,borderRadius:18,alignItems:'center',marginTop:12,minHeight:82,justifyContent:'center'},
+  buttonText:{color:'#FFFFFF',fontWeight:'700',fontSize:17},
+  authLinks:{flexDirection:'row',justifyContent:'center',flexWrap:'wrap',gap:16,marginTop:28},
+  authLink:{color:'#38586B',fontSize:14,fontWeight:'650'},
+  authFooter:{textAlign:'center',color:'#718B98',fontSize:14,marginBottom:16},
+  recoveryNotice:{backgroundColor:'#EAF0F2',borderRadius:14,padding:15,marginBottom:18},
+  recoveryNoticeText:{fontSize:14,lineHeight:21,color:'#263746'},
+  note:{color:'#82919A',fontSize:11,marginTop:22,lineHeight:18,textAlign:'center'},
+  keyBox:{backgroundColor:'#FFFFFF',borderRadius:16,padding:16,borderWidth:1,borderColor:'#dfe3ed',marginVertical:18},
+  keyText:{color:'#202438',fontSize:16,fontWeight:'700'},
+  top:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingBottom:18},
+  small:{color:'#718B98',fontSize:13},
+  logout:{color:'#38586B',fontWeight:'700',padding:10},
+  messagesTitleRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginTop:22,marginBottom:18},
+  messagesTitle:{fontSize:32,fontWeight:'800',color:'#263746'},
+  newChatButton:{width:52,height:52,borderRadius:26,alignItems:'center',justifyContent:'center',backgroundColor:'#EEF2F4'},
+  newChatPlus:{fontSize:32,color:'#38586B',lineHeight:36},
+  shareRow:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingVertical:12,paddingHorizontal:2},
+  link:{color:'#38586B',fontWeight:'700'},
+  searchRow:{flexDirection:'row',gap:8,alignItems:'center',marginBottom:12},
+  smallButton:{backgroundColor:'#38586B',borderRadius:14,paddingHorizontal:18,paddingVertical:17,marginBottom:0},
+  heading:{fontSize:19,fontWeight:'750',color:'#263746',marginVertical:10},
+  chatHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingVertical:14,borderBottomWidth:1,borderBottomColor:'#E4E9EE',marginBottom:12},
+  callActions:{flexDirection:'row',alignItems:'center',gap:8},
+  iconButton:{width:58,height:58,borderRadius:18,backgroundColor:'#EEF2F4',alignItems:'center',justifyContent:'center'},
+  chat:{flex:1,backgroundColor:'#FFFFFF',padding:10},
+  bubble:{maxWidth:'85%',padding:13,borderRadius:20,marginVertical:6},
+  mine:{alignSelf:'flex-end',backgroundColor:'#EAF0F2',borderWidth:0},
+  theirs:{alignSelf:'flex-start',backgroundColor:'#F5F7F9',borderWidth:0},
+  messageText:{color:'#263746',fontSize:16,lineHeight:23},
+  sendRow:{flexDirection:'row',gap:8,alignItems:'center',marginTop:10,paddingTop:12,borderTopWidth:1,borderTopColor:'#E4E9EE'},
+  empty:{flex:1,alignItems:'center',justifyContent:'center',padding:22}
 });
