@@ -106,7 +106,6 @@ export default function Home() {
       const asset = result.assets[0];
       if (!asset.mimeType?.startsWith(kind === 'video' ? 'video/' : 'image/')) throw new Error('Seçilen dosya türü desteklenmiyor.');
       if (!privateRef.current) throw new Error('Bu cihazda özel anahtar açık değil.');
-      Alert.alert('NOVA', kind === 'video' ? 'Video WhatsApp benzeri kalite ve boyut optimizasyonundan geçiriliyor.' : 'Fotoğraf gönderim için optimize ediliyor.');
       const uploadUri = kind === 'video'
         ? await VideoCompressor.compress(asset.uri, { compressionMethod: 'auto', preserveMetadata: false }, () => {})
         : await ImageCompressor.compress(asset.uri, { compressionMethod: 'auto', maxWidth: 2560, maxHeight: 2560, quality: 0.85 });
