@@ -471,6 +471,7 @@ export default function Home() {
       setActiveRoom(room);
       setRoomMembers(memberList);
       setRoomMessages(decoded);
+      for (const item of decoded) void loadNativeMedia(item);
       setRoomDraft('');
       setPeer(null);
       peerRef.current = null;
