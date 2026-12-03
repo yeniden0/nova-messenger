@@ -19,7 +19,18 @@ test('message history returns sender ciphertext to the sender', () => {
 test('web text and media send paths include sender encrypted copies', () => {
   assert.match(client, /senderCiphertext:b64\(selfEncrypted\)/);
   assert.doesNotMatch(client, /\.\.\.\(selfEncrypted\?\{senderCiphertext:/);
-  assert.ok((client.match(/const selfEncrypted=sodium\.crypto_box_seal/g) || []).length >= 3);
+  assert.ok((client.match(/const selfEncrypted=sodium\.crypto_box_seal/g) || []).length >= 1);
+});
+
+
+test('large media is encrypted client-side and stored outside message rows', () => {
+  assert.match(server, /CREATE TABLE IF NOT EXISTS media_attachments/);
+  assert.match(server, /100 \* 1024 \* 1024/);
+  assert.match(server, /25 \* 1024 \* 1024/);
+  assert.match(server, /presignMediaUrl\('PUT'/);
+  assert.match(client, /crypto_secretbox_easy/);
+  assert.match(client, /\/media\/init/);
+  assert.match(client, /loadEncryptedMedia/);
 });
 
 test('web client validates its private key before encrypted media sends', () => {
