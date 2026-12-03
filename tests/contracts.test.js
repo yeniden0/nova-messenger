@@ -61,13 +61,13 @@ test('websocket signaling requires a valid authenticated session', () => {
 
 test('group and topic media use shared object storage with per-member access control', () => {
   assert.match(server, /CREATE TABLE IF NOT EXISTS media_attachment_recipients/);
-  assert.match(server, /groupId: z\.string\(\)\.uuid\(\)\.optional\(\)/);
-  assert.match(server, /topicId: z\.string\(\)\.uuid\(\)\.optional\(\)/);
-  assert.match(server, /FROM media_attachment_recipients mar WHERE mar\.media_id=ma\.id AND mar\.user_id=\$2/);
-  assert.match(client, /initTarget=\{groupId:activeGroup\}/);
-  assert.match(client, /initTarget=\{topicId:activeTopic\}/);
-  assert.match(client, /\/groups\/['\+]\+activeGroup\+['\+]\/messages/);
-  assert.match(client, /\/topics\/['\+]\+activeTopic\+['\+]\/messages/);
+  assert.match(server, /groupId: z\\.string\\(\\)\\.uuid\\(\\)\\.optional\\(\\)/);
+  assert.match(server, /topicId: z\\.string\\(\\)\\.uuid\\(\\)\\.optional\\(\\)/);
+  assert.match(server, /FROM media_attachment_recipients mar WHERE mar\\.media_id=ma\\.id AND mar\\.user_id=\\$2/);
+  assert.match(client, /initTarget=\\{groupId:activeGroup\\}/);
+  assert.match(client, /initTarget=\\{topicId:activeTopic\\}/);
+  assert.ok(client.includes("'/groups/'+activeGroup+'/messages'"));
+  assert.ok(client.includes("'/topics/'+activeTopic+'/messages'"));
 });
 
 test('web client can transcode oversized video before enforcing the 100 MB cap', () => {
