@@ -351,8 +351,8 @@ app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
   const maxBytes = data.mediaType === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
   if (data.sizeBytes > maxBytes) return res.status(413).json({ error: data.mediaType === 'video' ? 'Video en fazla 100 MB olabilir.' : 'Fotoğraf en fazla 25 MB olabilir.' });
   const allowedMime = data.mediaType === 'video'
-    ? /^video\\/(mp4|quicktime|webm|3gpp|x-m4v)$/i
-    : /^image\\/(jpeg|png|webp|heic|heif|avif)$/i;
+    ? /^video\/(mp4|quicktime|webm|3gpp|x-m4v)$/i
+    : /^image\/(jpeg|png|webp|heic|heif|avif)$/i;
   if (!allowedMime.test(data.mimeType)) return res.status(400).json({ error: 'Desteklenmeyen medya biçimi.' });
   const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
   if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
@@ -711,6 +711,7 @@ app.get('/u/:username', asyncRoute(async (req, res) => {
 
 app.use((error, _req, res, _next) => {
   if (error instanceof z.ZodError) return res.status(400).json({ error: 'Girilen bilgiler geçersiz.' });
+  if (error.status) return res.status(error.status).json({ error: error.message });
   console.error(error);
   res.status(500).json({ error: 'Sunucu hatası.' });
 });
