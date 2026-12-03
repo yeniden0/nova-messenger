@@ -34,7 +34,7 @@ function presignMediaUrl(method, objectKey, expires = 900) {
   const host = process.env.S3_URL_STYLE === 'virtual-host' ? bucket + '.' + base.host : base.host;
   const path = (process.env.S3_URL_STYLE === 'virtual-host' ? '' : '/' + awsEncode(bucket)) + '/' + objectKey.split('/').map(awsEncode).join('/');
   const now = new Date();
-  const amzDate = now.toISOString().replace(/[:-]|\\.\\d{3}/g, '');
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
   const scope = dateStamp + '/' + region + '/s3/aws4_request';
   const params = {
