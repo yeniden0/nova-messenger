@@ -8,6 +8,12 @@ on:
         required: true
         type: boolean
         default: false
+  push:
+    branches:
+      - main
+    paths:
+      - "mobile/**"
+      - ".github/workflows/ios-testflight.yml"
 
 jobs:
   ios-testflight:
