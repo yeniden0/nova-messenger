@@ -9,9 +9,13 @@ on:
       - "mobile/**"
       - ".github/workflows/ios-testflight.yml"
 
+permissions:
+  contents: read
+
 jobs:
   ios-ipa:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -20,13 +24,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
 
       - name: Install EAS CLI
         run: npm install --global eas-cli
 
       - name: Install mobile dependencies
         working-directory: mobile
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Validate Expo project
         working-directory: mobile
@@ -40,14 +46,40 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
           if [ -z "$EXPO_TOKEN" ]; then
-            echo "::error::GitHub Actions secret EXPO_TOKEN is missing."
+            echo "::error::GitHub Actions repository secret EXPO_TOKEN is missing or unavailable to this workflow."
             exit 1
           fi
           eas whoami
 
-      - name: Build iOS IPA
+      - name: Build iOS IPA with EAS
         working-directory: mobile
-        run: eas build --platform ios --profile testflight --non-interactive --wait
+        run: eas build --platform ios --profile testflight --non-interactive --wait --json > eas-build.json
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
+
+      - name: Download generated IPA
+        working-directory: mobile
+        run: |
+          mkdir -p build
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("eas-build.json", "utf8"));
+            const url = data.artifacts?.buildUrl || data.artifacts?.applicationArchiveUrl;
+            if (!url) {
+              console.error("EAS build completed but no IPA download URL was returned.");
+              console.error(JSON.stringify(data, null, 2));
+              process.exit(1);
+            }
+            fs.writeFileSync("ipa-url.txt", url);
+          '
+          curl --fail --location "$(cat ipa-url.txt)" --output build/NOVA-Messenger.ipa
+          test -s build/NOVA-Messenger.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-Messenger-iOS-IPA
+          path: mobile/build/NOVA-Messenger.ipa
+          if-no-files-found: error
+          retention-days: 14
