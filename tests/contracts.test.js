@@ -92,7 +92,8 @@ test('Expo mobile app selects, encrypts, uploads, downloads and decrypts media',
 });
 
 test('web inline JavaScript parses without syntax errors', () => {
-  const scripts = [...client.matchAll(/<script[^>]*>([\\s\\S]*?)<\\/script>/gi)].map(match => match[1]).filter(Boolean);
-  assert.ok(scripts.length > 0, 'expected inline application script');
-  for (const source of scripts) new vm.Script(source);
+  const start = client.indexOf('<script>');
+  const end = client.lastIndexOf('</script>');
+  assert.ok(start >= 0 && end > start, 'expected inline application script');
+  new vm.Script(client.slice(start + '<script>'.length, end));
 });
