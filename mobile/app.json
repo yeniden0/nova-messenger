@@ -20,13 +20,22 @@
     ],
     "ios": {
       "bundleIdentifier": "com.nova.messenger",
-      "supportsTablet": true
+      "supportsTablet": true,
+      "buildNumber": "1"
     },
     "android": {
-      "package": "com.nova.messenger"
+      "package": "com.nova.messenger",
+      "versionCode": 1
     },
     "experiments": {
       "typedRoutes": false
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "splash": {
+      "backgroundColor": "#122231",
+      "resizeMode": "contain"
     }
   }
 }
