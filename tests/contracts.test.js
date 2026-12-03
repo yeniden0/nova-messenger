@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 const server = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
 const client = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -86,4 +87,12 @@ test('Expo mobile app selects, encrypts, uploads, downloads and decrypts media',
   assert.match(mobile, /crypto_secretbox_open_easy\(encrypted/);
   assert.ok(packageJson.dependencies['expo-image-picker']);
   assert.ok(packageJson.dependencies['expo-video']);
+  assert.ok(packageJson.dependencies['react-native-compressor']);
+  assert.match(mobile, /VideoCompressor\.compress/);
+});
+
+test('web inline JavaScript parses without syntax errors', () => {
+  const scripts = [...client.matchAll(/<script[^>]*>([\\s\\S]*?)<\\/script>/gi)].map(match => match[1]).filter(Boolean);
+  assert.ok(scripts.length > 0, 'expected inline application script');
+  for (const source of scripts) new vm.Script(source);
 });
