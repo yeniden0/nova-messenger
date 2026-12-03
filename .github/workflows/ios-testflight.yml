@@ -1,0 +1,52 @@
+name: NOVA iOS TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      submit_to_testflight:
+        description: "Build and submit the iOS app to TestFlight"
+        required: true
+        type: boolean
+        default: true
+
+jobs:
+  ios-testflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install EAS CLI
+        run: npm install --global eas-cli
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+
+      - name: Validate Expo project
+        working-directory: mobile
+        run: npx expo config --type public
+        env:
+          EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
+
+      - name: Build iOS and submit to TestFlight
+        if: ${{ inputs.submit_to_testflight }}
+        working-directory: mobile
+        run: |
+          eas build --platform ios --profile testflight --non-interactive --auto-submit
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
+
+      - name: Build iOS only
+        if: ${{ !inputs.submit_to_testflight }}
+        working-directory: mobile
+        run: eas build --platform ios --profile testflight --non-interactive
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_API_URL: https://nova-messenger-production-1bf435c7.up.railway.app
