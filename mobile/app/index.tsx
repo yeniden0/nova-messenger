@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import sodium from 'libsodium-wrappers';
@@ -10,6 +13,11 @@ const APP_LINK_BASE = (process.env.EXPO_PUBLIC_APP_LINK_BASE || API).replace(/\/
 
 type User = { id: string; username: string; publicKey: string };
 type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string };
+
+function NativeVideo({ uri }: { uri: string }) {
+  const player = useVideoPlayer(uri, instance => { instance.loop = false; });
+  return <VideoView player={player} nativeControls contentFit="contain" style={{ width: 260, height: 190, borderRadius: 12, marginTop: 8 }} />;
+}
 
 const b64 = (bytes: Uint8Array) => sodium.to_base64(bytes, sodium.base64_variants.URLSAFE_NO_PADDING);
 const unb64 = (value: string) => sodium.from_base64(value, sodium.base64_variants.URLSAFE_NO_PADDING);
@@ -29,6 +37,8 @@ export default function Home() {
   const [peer, setPeer] = useState<User|null>(null);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [mediaUris, setMediaUris] = useState<Record<string, string>>({});
+  const [mediaBusy, setMediaBusy] = useState(false);
 
   const wsRef = useRef<WebSocket|null>(null);
   const tokenRef = useRef('');
@@ -53,6 +63,92 @@ export default function Home() {
     if (!response.ok) throw new Error(data.error || `Sunucu hatası (${response.status})`);
     return data;
   }, []);
+
+  const loadNativeMedia = useCallback(async (item: ChatMessage) => {
+    try {
+      const payload = JSON.parse(item.text);
+      if (!['image','video'].includes(payload?.type) || !payload.mediaId || !payload.key || !payload.nonce || mediaUris[item.id]) return;
+      const metadata = await api('/api/media/' + encodeURIComponent(payload.mediaId), undefined, 'GET');
+      const encryptedPath = (FileSystem.cacheDirectory || '') + 'nova-' + payload.mediaId + '.enc';
+      await FileSystem.downloadAsync(metadata.downloadUrl, encryptedPath);
+      const encryptedBase64 = await FileSystem.readAsStringAsync(encryptedPath, { encoding: FileSystem.EncodingType.Base64 });
+      const encrypted = sodium.from_base64(encryptedBase64, sodium.base64_variants.ORIGINAL);
+      const clear = sodium.crypto_secretbox_open_easy(encrypted, unb64(payload.nonce), unb64(payload.key));
+      if (!clear) throw new Error('Medya şifresi doğrulanamadı.');
+      const extension = payload.type === 'video' ? '.mp4' : (payload.mime === 'image/png' ? '.png' : '.jpg');
+      const localPath = (FileSystem.cacheDirectory || '') + 'nova-' + payload.mediaId + extension;
+      await FileSystem.writeAsStringAsync(localPath, sodium.to_base64(clear, sodium.base64_variants.ORIGINAL), { encoding: FileSystem.EncodingType.Base64 });
+      setMediaUris(previous => ({ ...previous, [item.id]: localPath }));
+    } catch (error: any) {
+      console.warn('NOVA media download:', error?.message || error);
+    }
+  }, [api, mediaUris]);
+
+  const sendMedia = async (kind: 'image' | 'video') => {
+    const currentPeer = peerRef.current;
+    const current = meRef.current;
+    if (!currentPeer || !current) { Alert.alert('NOVA', 'Önce bir birebir sohbet açın.'); return; }
+    if (mediaBusy) return;
+    setMediaBusy(true);
+    try {
+      await sodium.ready;
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) throw new Error('Fotoğraf ve video erişim izni verilmedi.');
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: kind === 'image' ? ['images'] : ['videos'],
+        quality: 0.75,
+        videoQuality: ImagePicker.UIImagePickerControllerQualityType.Medium,
+        allowsEditing: false,
+        exif: false
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const asset = result.assets[0];
+      const size = asset.fileSize || 0;
+      const max = kind === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
+      if (size > max) throw new Error(kind === 'video' ? 'Video 100 MB sınırını aşıyor. Galeriden daha düşük çözünürlüklü bir kopya seçin.' : 'Fotoğraf 25 MB sınırını aşıyor.');
+      if (!asset.mimeType?.startsWith(kind === 'video' ? 'video/' : 'image/')) throw new Error('Seçilen dosya türü desteklenmiyor.');
+      if (!privateRef.current) throw new Error('Bu cihazda özel anahtar açık değil.');
+      const initialized = await api('/api/media/init', {
+        to: currentPeer.username,
+        fileName: asset.fileName || (kind === 'video' ? 'nova-video.mp4' : 'nova-fotograf.jpg'),
+        mimeType: asset.mimeType || (kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+        mediaType: kind,
+        sizeBytes: size,
+        ...(kind === 'video' && asset.duration ? { durationSeconds: asset.duration / 1000 } : {})
+      });
+      const sourceBase64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      const sourceBytes = sodium.from_base64(sourceBase64, sodium.base64_variants.ORIGINAL);
+      const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
+      const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+      const encrypted = sodium.crypto_secretbox_easy(sourceBytes, nonce, key);
+      const encryptedPath = (FileSystem.cacheDirectory || '') + 'nova-upload-' + initialized.id + '.bin';
+      await FileSystem.writeAsStringAsync(encryptedPath, sodium.to_base64(encrypted, sodium.base64_variants.ORIGINAL), { encoding: FileSystem.EncodingType.Base64 });
+      const upload = await FileSystem.uploadAsync(API + '/api' + initialized.uploadPath, encryptedPath, {
+        httpMethod: 'PUT',
+        uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+        headers: { Authorization: 'Bearer ' + tokenRef.current, 'Content-Type': 'application/octet-stream' }
+      });
+      if (upload.status < 200 || upload.status >= 300) throw new Error('Şifreli medya yüklenemedi (' + upload.status + ').');
+      await api('/api/media/' + initialized.id + '/complete', {});
+      const envelope = JSON.stringify({
+        type: kind, mediaId: initialized.id, name: asset.fileName || (kind === 'video' ? 'Video' : 'Fotoğraf'),
+        mime: asset.mimeType, size, key: b64(key), nonce: b64(nonce), duration: asset.duration ? asset.duration / 1000 : undefined
+      });
+      const plain = sodium.from_string(envelope);
+      const sent = await api('/api/messages', {
+        to: currentPeer.username,
+        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(currentPeer.publicKey))),
+        senderCiphertext: b64(sodium.crypto_box_seal(plain, unb64(current.publicKey)))
+      });
+      const item = { id: sent.id, text: envelope, mine: true, createdAt: sent.createdAt };
+      await saveMessage(currentPeer.username, item);
+      await loadNativeMedia(item);
+    } catch (error: any) {
+      Alert.alert('Medya gönderilemedi', error?.message || 'Bilinmeyen hata.');
+    } finally {
+      setMediaBusy(false);
+    }
+  };
 
   const storeSession = async (newToken: string, user: User, secret: string) => {
     tokenRef.current = newToken;
@@ -151,7 +247,7 @@ export default function Home() {
   };
 
   const loadHistory = async (other: string) => {
-    setMessages(await readHistory(other));
+    const history = await readHistory(other);\n    setMessages(history);\n    for (const item of history) void loadNativeMedia(item);
   };
 
   const saveMessage = async (other: string, item: ChatMessage) => {
@@ -165,7 +261,7 @@ export default function Home() {
       const latest = list.slice(-5000);
       await writeHistory(other, latest);
 
-      if (peerRef.current?.username === other) setMessages(latest);
+      if (peerRef.current?.username === other) setMessages(latest);\n      void loadNativeMedia(item);
     }
   };
 
@@ -665,6 +761,12 @@ export default function Home() {
           </ScrollView>
 
           <View style={s.sendRow}>
+            <Pressable style={[s.smallButton, { paddingHorizontal: 13, opacity: mediaBusy ? 0.55 : 1 }]} disabled={mediaBusy} onPress={() => void sendMedia('image')}>
+              <Text style={s.buttonText}>＋ Foto</Text>
+            </Pressable>
+            <Pressable style={[s.smallButton, { paddingHorizontal: 13, opacity: mediaBusy ? 0.55 : 1 }]} disabled={mediaBusy} onPress={() => void sendMedia('video')}>
+              <Text style={s.buttonText}>＋ Video</Text>
+            </Pressable>
             <TextInput
               style={[s.input, { flex: 1, marginBottom: 0 }]}
               placeholder="Mesaj yaz"
