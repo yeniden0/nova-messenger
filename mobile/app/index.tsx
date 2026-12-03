@@ -15,6 +15,10 @@ const APP_LINK_BASE = (process.env.EXPO_PUBLIC_APP_LINK_BASE || API).replace(/\/
 type User = { id: string; username: string; publicKey: string };
 type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string };
 
+type Room = { id: string; name?: string; title?: string; memberCount: number; createdAt?: string };
+type RoomMember = { id: string; username: string; publicKey: string };
+type RoomMode = 'direct' | 'groups' | 'topics';
+
 function NativeVideo({ uri }: { uri: string }) {
   const player = useVideoPlayer(uri, instance => { instance.loop = false; });
   return <VideoView player={player} nativeControls contentFit="contain" style={{ width: 260, height: 190, borderRadius: 12, marginTop: 8 }} />;
@@ -41,12 +45,25 @@ export default function Home() {
   const [mediaUris, setMediaUris] = useState<Record<string, string>>({});
   const [mediaBusy, setMediaBusy] = useState(false);
 
+  const [roomMode, setRoomMode] = useState<RoomMode>('direct');
+  const [groups, setGroups] = useState<Room[]>([]);
+  const [topics, setTopics] = useState<Room[]>([]);
+  const [activeRoom, setActiveRoom] = useState<Room | null>(null);
+  const [roomMembers, setRoomMembers] = useState<RoomMember[]>([]);
+  const [roomMessages, setRoomMessages] = useState<ChatMessage[]>([]);
+  const [roomName, setRoomName] = useState('');
+  const [memberNames, setMemberNames] = useState('');
+  const [roomDraft, setRoomDraft] = useState('');
+  const [roomBusy, setRoomBusy] = useState(false);
+
   const wsRef = useRef<WebSocket|null>(null);
   const tokenRef = useRef('');
   const meRef = useRef<User|null>(null);
   const privateRef = useRef('');
   const peerRef = useRef<User|null>(null);
   const busyRef = useRef(false);
+
+  const roomRef = useRef<{ mode: 'groups'|'topics'; id: string } | null>(null);
 
   const api = useCallback(async (path: string, body?: unknown, method = 'POST', authToken = tokenRef.current) => {
     if (!API) throw new Error('Sunucu adresi ayarlanmamış. EXPO_PUBLIC_API_URL gerekli.');
@@ -88,7 +105,7 @@ export default function Home() {
   const sendMedia = async (kind: 'image' | 'video') => {
     const currentPeer = peerRef.current;
     const current = meRef.current;
-    if (!currentPeer || !current) { Alert.alert('NOVA', 'Önce bir birebir sohbet açın.'); return; }
+    const active = roomRef.current;\n    if ((!currentPeer && !active) || !current) { Alert.alert('NOVA', 'Önce bir sohbet açın.'); return; }
     if (mediaBusy) return;
     setMediaBusy(true);
     try {
@@ -142,13 +159,25 @@ export default function Home() {
         mime: mimeType, size, key: b64(key), nonce: b64(nonce), duration: asset.duration ? asset.duration / 1000 : undefined
       });
       const plain = sodium.from_string(envelope);
-      const sent = await api('/api/messages', {
-        to: currentPeer.username,
-        ciphertext: b64(sodium.crypto_box_seal(plain, unb64(currentPeer.publicKey))),
-        senderCiphertext: b64(sodium.crypto_box_seal(plain, unb64(current.publicKey)))
-      });
-      const item = { id: sent.id, text: envelope, mine: true, createdAt: sent.createdAt };
-      await saveMessage(currentPeer.username, item);
+      let item: ChatMessage;
+      if (active) {
+        const membersResult = await api(`/api/${active.mode}/${active.id}/members`, undefined, 'GET');
+        const recipients: RoomMember[] = membersResult.members || [];
+        const ciphertexts: Record<string,string> = {};
+        for (const member of recipients) ciphertexts[member.id] = b64(sodium.crypto_box_seal(plain, unb64(member.publicKey)));
+        const sent = await api(`/api/${active.mode}/${active.id}/messages`, { ciphertexts });
+        item = { id: sent.id, text: envelope, mine: true, createdAt: sent.createdAt };
+        setRoomMembers(recipients);
+        setRoomMessages(previous => [...previous, item].slice(-300));
+      } else {
+        const sent = await api('/api/messages', {
+          to: currentPeer!.username,
+          ciphertext: b64(sodium.crypto_box_seal(plain, unb64(currentPeer!.publicKey))),
+          senderCiphertext: b64(sodium.crypto_box_seal(plain, unb64(current.publicKey)))
+        });
+        item = { id: sent.id, text: envelope, mine: true, createdAt: sent.createdAt };
+        await saveMessage(currentPeer!.username, item);
+      }
       await loadNativeMedia(item);
     } catch (error: any) {
       Alert.alert('Medya gönderilemedi', error?.message || 'Bilinmeyen hata.');
@@ -254,6 +283,7 @@ export default function Home() {
   };
 
   const loadHistory = async (other: string) => {
+
     const history = await readHistory(other);
     setMessages(history);
     for (const item of history) void loadNativeMedia(item);
@@ -344,6 +374,14 @@ export default function Home() {
       try {
         const packet = JSON.parse(String(event.data));
         if (packet.type === 'message') void receivePacket(packet);
+        if (packet.type === 'group_message') {
+          const current = meRef.current;
+          const active = roomRef.current;
+          if (current && active?.mode === 'groups' && active.id === packet.groupId) {
+            const clear = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(current.publicKey), unb64(privateRef.current));
+            if (clear) setRoomMessages(previous => previous.some(x => x.id === packet.id) ? previous : [...previous, { id: packet.id, text: sodium.to_string(clear), mine: false, createdAt: packet.createdAt }].slice(-300));
+          }
+        }
       } catch (error) {
         console.warn('NOVA socket packet:', error);
       }
@@ -391,7 +429,131 @@ export default function Home() {
     };
   }, [api, connectSocket, syncPending]);
 
+
+  const refreshRooms = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const [g, t] = await Promise.all([
+        api('/api/groups', undefined, 'GET'),
+        api('/api/topics', undefined, 'GET')
+      ]);
+      setGroups(g.groups || []);
+      setTopics(t.topics || []);
+    } catch (error: any) {
+      console.warn('NOVA rooms:', error?.message || error);
+    }
+  }, [api]);
+
+  useEffect(() => { if (me) void refreshRooms(); }, [me, refreshRooms]);
+
+  const openRoom = async (mode: 'groups'|'topics', room: Room) => {
+    try {
+      setRoomBusy(true);
+      const membersResult = await api(`/api/${mode}/${room.id}/members`, undefined, 'GET');
+      const memberList: RoomMember[] = membersResult.members || [];
+      const history = await api(`/api/${mode}/${room.id}/messages`, undefined, 'GET');
+      const current = meRef.current;
+      if (!current) return;
+      const decoded: ChatMessage[] = [];
+      for (const row of history.messages || []) {
+        try {
+          const clear = sodium.crypto_box_seal_open(unb64(row.ciphertext), unb64(current.publicKey), unb64(privateRef.current));
+          if (!clear) continue;
+          decoded.push({ id: row.id, text: sodium.to_string(clear), mine: row.sender === current.username, createdAt: row.createdAt });
+        } catch {}
+      }
+      roomRef.current = { mode, id: room.id };
+      setActiveRoom(room);
+      setRoomMembers(memberList);
+      setRoomMessages(decoded);
+      setRoomDraft('');
+      setPeer(null);
+      peerRef.current = null;
+    } catch (error: any) {
+      Alert.alert('Sohbet açılamadı', error.message || 'Grup/konu yüklenemedi.');
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const createRoom = async () => {
+    const name = roomName.trim();
+    if (!name) { Alert.alert('NOVA', 'Grup veya konu adını girin.'); return; }
+    const members = [...new Set(memberNames.split(/[ ,;]+/).map(x => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
+    try {
+      setRoomBusy(true);
+      const mode = roomMode;
+      if (mode === 'groups' && members.length === 0) throw new Error('Grup oluşturmak için en az bir kullanıcı adı ekleyin.');
+      const result = await api(mode === 'groups' ? '/api/groups' : '/api/topics', mode === 'groups' ? { name, members } : { title: name, members });
+      setRoomName('');
+      setMemberNames('');
+      await refreshRooms();
+      const created: Room = { id: result.id, name: result.name, title: result.title, memberCount: result.members?.length || 1 };
+      await openRoom(mode, created);
+    } catch (error: any) {
+      Alert.alert('Oluşturulamadı', error.message || 'İşlem başarısız.');
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const sendRoomText = async () => {
+    const room = roomRef.current;
+    const current = meRef.current;
+    const text = roomDraft.trim();
+    if (!room || !current || !text || !roomMembers.length) return;
+    try {
+      if (!privateRef.current) throw new Error('Özel anahtar bulunamadı.');
+      const ciphertexts: Record<string,string> = {};
+      for (const member of roomMembers) {
+        ciphertexts[member.id] = b64(sodium.crypto_box_seal(sodium.from_string(text), unb64(member.publicKey)));
+      }
+      const result = await api(`/api/${room.mode}/${room.id}/messages`, { ciphertexts });
+      setRoomMessages(previous => [...previous, { id: result.id, text, mine: true, createdAt: result.createdAt }].slice(-300));
+      setRoomDraft('');
+    } catch (error: any) {
+      Alert.alert('Mesaj gönderilemedi', error.message || 'Sunucu hatası.');
+    }
+  };
+
+  const addTopicMembers = async () => {
+    const room = roomRef.current;
+    if (!room || room.mode !== 'topics') { Alert.alert('NOVA', 'Katılımcı eklemek için bir konu sohbeti açın.'); return; }
+    const names = [...new Set(memberNames.split(/[ ,;]+/).map(x => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
+    if (!names.length) { Alert.alert('NOVA', 'Eklenecek kullanıcı adını yazın.'); return; }
+    try {
+      const result = await api(`/api/topics/${room.id}/members`, { members: names });
+      setRoomMembers(result.members || []);
+      setMemberNames('');
+      Alert.alert('NOVA', 'Katılımcılar eklendi. Yeni katılımcılar bundan sonraki mesajları alır.');
+    } catch (error: any) { Alert.alert('Katılımcı eklenemedi', error.message || 'İşlem başarısız.'); }
+  };
+
+  const syncActiveRoom = useCallback(async () => {
+    const room = roomRef.current;
+    const current = meRef.current;
+    if (!room || !current || room.mode !== 'topics') return;
+    try {
+      const result = await api(`/api/topics/${room.id}/messages`, undefined, 'GET');
+      const decoded: ChatMessage[] = [];
+      for (const row of result.messages || []) {
+        try {
+          const clear = sodium.crypto_box_seal_open(unb64(row.ciphertext), unb64(current.publicKey), unb64(privateRef.current));
+          if (clear) decoded.push({ id: row.id, text: sodium.to_string(clear), mine: row.sender === current.username, createdAt: row.createdAt });
+        } catch {}
+      }
+      setRoomMessages(decoded);
+    } catch {}
+  }, [api]);
+
+  useEffect(() => {
+    if (!activeRoom || roomRef.current?.mode !== 'topics') return;
+    const timer = setInterval(() => { if (AppState.currentState === 'active') void syncActiveRoom(); }, 7000);
+    return () => clearInterval(timer);
+  }, [activeRoom, syncActiveRoom]);
+
   const register = async () => {
+
     if (password.length < 6) { Alert.alert('NOVA', 'Şifre en az 6 karakter olmalı.'); return; }
     try {
       await sodium.ready;
@@ -715,7 +877,7 @@ export default function Home() {
         </Pressable>
       </View>
 
-      <View style={s.searchRow}>
+      {roomMode === 'direct' ? <View style={s.searchRow}>
         <TextInput
           style={[s.input, { flex: 1, marginBottom: 0 }]}
           placeholder="Kullanıcı adıyla sohbet bul"
@@ -728,7 +890,58 @@ export default function Home() {
         </Pressable>
       </View>
 
-      {peer ? (
+
+      <View style={s.roomTabs}>
+        <Pressable style={[s.roomTab,roomMode==='direct'&&s.roomTabActive]} onPress={() => { setRoomMode('direct'); setActiveRoom(null); roomRef.current=null; setPeer(null); }}><Text style={s.roomTabText}>Birebir</Text></Pressable>
+        <Pressable style={[s.roomTab,roomMode==='groups'&&s.roomTabActive]} onPress={() => { setRoomMode('groups'); setActiveRoom(null); roomRef.current=null; setPeer(null); void refreshRooms(); }}><Text style={s.roomTabText}>Gruplar</Text></Pressable>
+        <Pressable style={[s.roomTab,roomMode==='topics'&&s.roomTabActive]} onPress={() => { setRoomMode('topics'); setActiveRoom(null); roomRef.current=null; setPeer(null); void refreshRooms(); }}><Text style={s.roomTabText}>Konular</Text></Pressable>
+      </View>
+      {roomMode !== 'direct' && !activeRoom ? (
+        <View style={s.roomPanel}>
+          <Text style={s.heading}>{roomMode==='groups'?'Gruplarım':'Konu sohbetlerim'}</Text>
+          <TextInput style={s.input} placeholder={roomMode==='groups'?'Grup adı':'Konu başlığı'} value={roomName} onChangeText={setRoomName} />
+          <TextInput style={[s.input,{marginTop:8}]} placeholder="Kullanıcı adları (virgülle ayır)" value={memberNames} onChangeText={setMemberNames} autoCapitalize="none" />
+          <Pressable style={[s.smallButton,{marginTop:8,alignItems:'center'}]} disabled={roomBusy} onPress={() => void createRoom()}><Text style={s.buttonText}>{roomBusy?'İşleniyor…':roomMode==='groups'?'Grup oluştur':'Konu oluştur'}</Text></Pressable>
+          <ScrollView style={{maxHeight:230,marginTop:10}}>
+            {(roomMode==='groups'?groups:topics).map(room => <Pressable key={room.id} style={s.roomItem} onPress={() => void openRoom(roomMode,room)}>
+              <Text style={s.roomItemTitle}>{room.name || room.title}</Text><Text style={s.small}>{room.memberCount} kişi</Text>
+            </Pressable>)}
+            {!(roomMode==='groups'?groups:topics).length ? <Text style={s.small}>Henüz sohbet yok.</Text> : null}
+          </ScrollView>
+        </View>
+      ) : null}
+      {activeRoom ? (
+        <>
+          <View style={s.chatHeader}>
+            <Pressable onPress={() => { roomRef.current = null; setActiveRoom(null); setRoomMessages([]); }}><Text style={s.link}>‹ Geri</Text></Pressable>
+            <Text style={s.heading}>{activeRoom.name || activeRoom.title || 'Sohbet'}</Text>
+            <Text style={s.small}>{roomMembers.length} kişi</Text>
+          </View>
+          {roomMode === 'topics' ? (
+            <View style={s.searchRow}>
+              <TextInput style={[s.input,{flex:1}]} placeholder="Konuya kullanıcı adı ekle" value={memberNames} onChangeText={setMemberNames} autoCapitalize="none" />
+              <Pressable style={s.smallButton} onPress={() => void addTopicMembers()}><Text style={s.buttonText}>Ekle</Text></Pressable>
+            </View>
+          ) : null}
+          <ScrollView style={s.chat} contentContainerStyle={{paddingBottom:12}}>
+            {roomMessages.map(item => {
+              let payload: any = null; try { payload = JSON.parse(item.text); } catch {}
+              const uri = mediaUris[item.id];
+              return <View key={item.id} style={[s.bubble,item.mine?s.mine:s.theirs]}>
+                {payload?.mediaId && payload.type === 'image' && uri ? <Image source={{uri}} style={{width:250,height:220,borderRadius:12}} resizeMode="contain" />
+                : payload?.mediaId && payload.type === 'video' && uri ? <NativeVideo uri={uri} />
+                : <Text style={s.messageText}>{payload?.mediaId ? (payload.type === 'video' ? '🎬 Video indiriliyor…' : '🖼 Fotoğraf indiriliyor…') : item.text}</Text>}
+              </View>;
+            })}
+          </ScrollView>
+          <View style={s.sendRow}>
+            <Pressable style={[s.smallButton,{paddingHorizontal:10,opacity:mediaBusy?0.55:1}]} disabled={mediaBusy} onPress={() => void sendMedia('image')}><Text style={s.buttonText}>＋ Foto</Text></Pressable>
+            <Pressable style={[s.smallButton,{paddingHorizontal:10,opacity:mediaBusy?0.55:1}]} disabled={mediaBusy} onPress={() => void sendMedia('video')}><Text style={s.buttonText}>＋ Video</Text></Pressable>
+            <TextInput style={[s.input,{flex:1}]} placeholder="Mesaj yaz" value={roomDraft} onChangeText={setRoomDraft} multiline />
+            <Pressable style={s.smallButton} onPress={() => void sendRoomText()}><Text style={s.buttonText}>Gönder</Text></Pressable>
+          </View>
+        </>
+      ) : peer ? (
         <>
           <View style={s.chatHeader}>
             <Text style={s.heading}>@{peer.username}</Text>
@@ -855,4 +1068,12 @@ const s = StyleSheet.create({
   messageText:{color:'#263746',fontSize:16,lineHeight:23},
   sendRow:{flexDirection:'row',gap:8,alignItems:'center',marginTop:10,paddingTop:12,borderTopWidth:1,borderTopColor:'#E4E9EE'},
   empty:{flex:1,alignItems:'center',justifyContent:'center',padding:22}
+,
+  roomTabs:{flexDirection:'row',gap:8,marginBottom:10},
+  roomTab:{flex:1,paddingVertical:11,borderRadius:12,backgroundColor:'#EEF2F4',alignItems:'center'},
+  roomTabActive:{backgroundColor:'#D7E4EA'},
+  roomTabText:{color:'#263746',fontWeight:'700',fontSize:13},
+  roomPanel:{flex:1,minHeight:160},
+  roomItem:{padding:14,borderRadius:12,backgroundColor:'#F5F7F9',marginBottom:7,flexDirection:'row',justifyContent:'space-between',alignItems:'center'},
+  roomItemTitle:{fontSize:15,fontWeight:'700',color:'#263746'}
 });
