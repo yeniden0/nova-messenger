@@ -839,7 +839,7 @@ const s = StyleSheet.create({
   iconButton: {
     width: 58,
     height: 58,
-    borderRadius: 20,
+    borderRadius: 18,
     backgroundColor: '#EEF2F4',
     alignItems: 'center',
     justifyContent: 'center'
