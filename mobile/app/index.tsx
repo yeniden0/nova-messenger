@@ -134,7 +134,7 @@ export default function Home() {
       const mimeType = kind === 'video' ? 'video/mp4' : 'image/jpeg';
       const fileName = (asset.fileName || (kind === 'video' ? 'nova-video.mp4' : 'nova-fotograf.jpg')).replace(/\\.[^.]+$/, kind === 'video' ? '.mp4' : '.jpg');
       const initialized = await api('/api/media/init', {
-        to: currentPeer.username,
+        ...(active ? (active.mode === 'groups' ? { groupId: active.id } : { topicId: active.id }) : { to: currentPeer!.username }),
         fileName,
         mimeType,
         mediaType: kind,
@@ -487,7 +487,8 @@ export default function Home() {
     const members = [...new Set(memberNames.split(/[ ,;]+/).map(x => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
     try {
       setRoomBusy(true);
-      const mode = roomMode;
+      if (roomMode === 'direct') throw new Error('Önce Gruplar veya Konular sekmesini seçin.');
+      const mode: 'groups' | 'topics' = roomMode === 'groups' ? 'groups' : 'topics';
       if (mode === 'groups' && members.length === 0) throw new Error('Grup oluşturmak için en az bir kullanıcı adı ekleyin.');
       const result = await api(mode === 'groups' ? '/api/groups' : '/api/topics', mode === 'groups' ? { name, members } : { title: name, members });
       setRoomName('');
