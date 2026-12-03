@@ -584,7 +584,7 @@ button.primary,#loginBtn,#registerBtn,#recoverBtn{background:#38586b!important;c
  <div class="discover-compose">
   <b>Keşfet'te paylaş</b>
   <textarea id="discoverCaption" rows="2" maxlength="2000" placeholder="Ne paylaşmak istersin?"></textarea>
-  <div class="discover-compose-row"><label class="discover-upload" for="discoverFile">＋ Fotoğraf / Reels video</label><span id="discoverFileName" class="muted">En fazla 6 MB</span><button id="publishDiscover" type="button" disabled>Paylaş</button></div>
+  <div class="discover-compose-row"><label class="discover-upload" for="discoverFile">＋ Fotoğraf / Reels video</label><span id="discoverFileName" class="muted">Fotoğraf 25 MB · Video 100 MB</span><button id="publishDiscover" type="button" disabled>Paylaş</button></div>
   <input id="discoverFile" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime" class="hidden">
  </div>
  <div id="discoverFeed" class="discover-feed"><div class="foot">Keşfet yükleniyor…</div></div>
@@ -713,17 +713,23 @@ const renderDiscover=async()=>{
   }
  }catch(e){root.innerHTML='';const err=document.createElement('div');err.className='foot';err.textContent='Keşfet yüklenemedi: '+e.message;root.append(err)}
 };
-$('discoverFile').onchange=()=>{const f=$('discoverFile').files?.[0];$('discoverFileName').textContent=f?f.name+' · '+(f.size/1024/1024).toFixed(1)+' MB':'En fazla 6 MB';$('publishDiscover').disabled=!f};
+$('discoverFile').onchange=()=>{const f=$('discoverFile').files?.[0];$('discoverFileName').textContent=f?f.name+' · '+(f.size/1024/1024).toFixed(1)+' MB':'Fotoğraf 25 MB · Video 100 MB';$('publishDiscover').disabled=!f};
 $('publishDiscover').onclick=async()=>{
- const file=$('discoverFile').files?.[0],btn=$('publishDiscover');if(!file)return;
- if(file.size>6*1024*1024){showMsg('Paylaşım dosyası en fazla 6 MB olabilir.',true);return}
+ let file=$('discoverFile').files?.[0];const btn=$('publishDiscover');if(!file)return;
  const isVideo=file.type.startsWith('video/'),isImage=file.type.startsWith('image/');
  if(!isVideo&&!isImage){showMsg('Desteklenmeyen dosya türü.',true);return}
  btn.disabled=true;btn.textContent='Yükleniyor…';
  try{
-  const mediaData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Dosya okunamadı.'));reader.onload=()=>resolve(reader.result);reader.readAsDataURL(file)});
-  await api('/discover/posts',{caption:$('discoverCaption').value.trim(),mediaData,mediaType:isVideo?'video':'image'});
-  $('discoverCaption').value='';$('discoverFile').value='';$('discoverFileName').textContent='En fazla 6 MB';showMsg('Paylaşım Keşfet’te yayınlandı.');await renderDiscover();
+  if(isImage)file=await optimizeChatImage(file);
+  const max=isVideo?100*1024*1024:25*1024*1024;
+  if(file.size>max)throw Error(isVideo?'Video en fazla 100 MB olabilir.':'Fotoğraf en fazla 25 MB olabilir.');
+  const mediaType=isVideo?'video':'image';
+  const initialized=await api('/media/init',{purpose:'discover',fileName:file.name,mimeType:file.type||(isVideo?'video/mp4':'image/jpeg'),mediaType,sizeBytes:file.size});
+  const upload=await fetch('/api'+initialized.uploadPath,{method:'PUT',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'},body:file});
+  const uploadResult=await upload.json().catch(()=>({}));if(!upload.ok)throw Error(uploadResult.error||'Medya yüklenemedi ('+upload.status+').');
+  await api('/media/'+initialized.id+'/complete',{});
+  await api('/discover/posts',{caption:$('discoverCaption').value.trim(),mediaId:initialized.id,mediaType});
+  $('discoverCaption').value='';$('discoverFile').value='';$('discoverFileName').textContent='Fotoğraf 25 MB · Video 100 MB';showMsg('Paylaşım Keşfet’te yayınlandı.');await renderDiscover();
  }catch(e){showMsg('Paylaşım yapılamadı: '+e.message,true)}finally{btn.disabled=false;btn.textContent='Paylaş'}
 };
 const directoryPlaceholders={chats:'Sohbetlerde ara...',topics:'Konu başlığı ara...',groups:'Grup ara...',discover:'Keşfet içinde ara...'};
