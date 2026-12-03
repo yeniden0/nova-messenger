@@ -363,7 +363,15 @@ app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
     'INSERT INTO media_attachments(id,sender_id,recipient_id,object_key,file_name,mime_type,media_type,size_bytes,duration_seconds) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
     [id,req.user.id,recipient.rows[0].id,objectKey,data.fileName,data.mimeType,data.mediaType,data.sizeBytes,data.durationSeconds || null]
   );
-  res.status(201).json({ id, uploadUrl: presignMediaUrl('PUT',objectKey,900), objectKey });
+  res.status(201).json({ id, uploadPath: '/media/' + id + '/content', objectKey });
+}));
+app.put('/api/media/:id/content', auth, express.raw({ type:'application/octet-stream', limit:'105mb' }), asyncRoute(async(req,res) => {
+  const q=await db.query('SELECT object_key,size_bytes FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
+  if(!q.rowCount)return res.status(404).json({error:'Medya yüklemesi bulunamadı.'});
+  if(!Buffer.isBuffer(req.body)||req.body.length!==Number(q.rows[0].size_bytes)+16)return res.status(400).json({error:'Şifrelenmiş medya boyutu doğrulanamadı.'});
+  const uploaded=await fetch(presignMediaUrl('PUT',q.rows[0].object_key,300),{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:req.body});
+  if(!uploaded.ok)return res.status(502).json({error:'Medya depolamaya aktarılamadı.'});
+  res.json({ok:true});
 }));
 app.post('/api/media/:id/complete', auth, asyncRoute(async (req,res) => {
   const q = await db.query('SELECT object_key FROM media_attachments WHERE id=$1 AND sender_id=$2', [req.params.id,req.user.id]);
