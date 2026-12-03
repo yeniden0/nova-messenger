@@ -120,7 +120,8 @@ async function init() {
     CREATE TABLE IF NOT EXISTS media_attachments (
       id UUID PRIMARY KEY,
       sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipient_id UUID REFERENCES users(id) ON DELETE CASCADE,
+      is_public BOOLEAN NOT NULL DEFAULT false,
       object_key TEXT UNIQUE NOT NULL,
       file_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
@@ -130,6 +131,8 @@ async function init() {
       completed_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE media_attachments ALTER COLUMN recipient_id DROP NOT NULL;
+    ALTER TABLE media_attachments ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS media_attachments_recipient_idx ON media_attachments(recipient_id,created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
     CREATE TABLE IF NOT EXISTS chat_groups (
@@ -341,7 +344,8 @@ app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
 
 app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
   const data = z.object({
-    to: usernameSchema,
+    to: usernameSchema.optional(),
+    purpose: z.enum(['chat','discover']).default('chat'),
     fileName: z.string().trim().min(1).max(255),
     mimeType: z.string().min(3).max(120),
     mediaType: z.enum(['image','video']),
@@ -354,21 +358,27 @@ app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
     ? /^video\/(mp4|quicktime|webm|3gpp|x-m4v)$/i
     : /^image\/(jpeg|png|webp|heic|heif|avif)$/i;
   if (!allowedMime.test(data.mimeType)) return res.status(400).json({ error: 'Desteklenmeyen medya biçimi.' });
-  const recipient = await db.query('SELECT id FROM users WHERE username=$1', [data.to.toLowerCase()]);
-  if (!recipient.rowCount) return res.status(404).json({ error: 'Alıcı bulunamadı.' });
-  if (recipient.rows[0].id === req.user.id) return res.status(400).json({ error: 'Kendinize medya gönderemezsiniz.' });
+  let recipientId=null;
+  if(data.purpose==='chat'){
+    if(!data.to)return res.status(400).json({error:'Alıcı kullanıcı adı gerekli.'});
+    const recipient=await db.query('SELECT id FROM users WHERE username=$1',[data.to.toLowerCase()]);
+    if(!recipient.rowCount)return res.status(404).json({error:'Alıcı bulunamadı.'});
+    if(recipient.rows[0].id===req.user.id)return res.status(400).json({error:'Kendinize medya gönderemezsiniz.'});
+    recipientId=recipient.rows[0].id;
+  }else if(data.to)return res.status(400).json({error:'Keşfet paylaşımında alıcı belirtilmez.'});
   const id = randomUUID();
   const objectKey = 'media/' + id + '.bin';
   await db.query(
-    'INSERT INTO media_attachments(id,sender_id,recipient_id,object_key,file_name,mime_type,media_type,size_bytes,duration_seconds) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-    [id,req.user.id,recipient.rows[0].id,objectKey,data.fileName,data.mimeType,data.mediaType,data.sizeBytes,data.durationSeconds || null]
+    'INSERT INTO media_attachments(id,sender_id,recipient_id,is_public,object_key,file_name,mime_type,media_type,size_bytes,duration_seconds) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+    [id,req.user.id,recipientId,data.purpose==='discover',objectKey,data.fileName,data.mimeType,data.mediaType,data.sizeBytes,data.durationSeconds || null]
   );
   res.status(201).json({ id, uploadPath: '/media/' + id + '/content', objectKey });
 }));
 app.put('/api/media/:id/content', auth, express.raw({ type:'application/octet-stream', limit:'105mb' }), asyncRoute(async(req,res) => {
-  const q=await db.query('SELECT object_key,size_bytes FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
+  const q=await db.query('SELECT object_key,size_bytes,is_public FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
   if(!q.rowCount)return res.status(404).json({error:'Medya yüklemesi bulunamadı.'});
-  if(!Buffer.isBuffer(req.body)||req.body.length!==Number(q.rows[0].size_bytes)+16)return res.status(400).json({error:'Şifrelenmiş medya boyutu doğrulanamadı.'});
+  const expectedBytes=Number(q.rows[0].size_bytes)+(q.rows[0].is_public?0:16);
+  if(!Buffer.isBuffer(req.body)||req.body.length!==expectedBytes)return res.status(400).json({error:'Medya boyutu doğrulanamadı.'});
   const uploaded=await fetch(presignMediaUrl('PUT',q.rows[0].object_key,300),{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:req.body});
   if(!uploaded.ok)return res.status(502).json({error:'Medya depolamaya aktarılamadı.'});
   res.json({ok:true});
@@ -383,7 +393,7 @@ app.post('/api/media/:id/complete', auth, asyncRoute(async (req,res) => {
 }));
 app.get('/api/media/:id', auth, asyncRoute(async (req,res) => {
   const q = await db.query(
-    'SELECT object_key,file_name AS "fileName",mime_type AS "mimeType",media_type AS "mediaType",size_bytes AS "sizeBytes",duration_seconds AS "durationSeconds" FROM media_attachments WHERE id=$1 AND (sender_id=$2 OR recipient_id=$2) AND completed_at IS NOT NULL',
+    'SELECT object_key,file_name AS "fileName",mime_type AS "mimeType",media_type AS "mediaType",size_bytes AS "sizeBytes",duration_seconds AS "durationSeconds" FROM media_attachments WHERE id=$1 AND (sender_id=$2 OR recipient_id=$2 OR is_public=true) AND completed_at IS NOT NULL',
     [req.params.id,req.user.id]
   );
   if (!q.rowCount) return res.status(404).json({error:'Medya bulunamadı veya henüz hazır değil.'});
@@ -639,14 +649,14 @@ app.delete('/api/statuses/:id', auth, asyncRoute(async (req, res) => {
 // NOVA Keşfet: public-feed posts with independent like and eye-support toggles.
 app.get('/api/discover/posts', auth, asyncRoute(async(req,res)=>{
  const q=await db.query(`
-  SELECT p.id,p.caption,p.media_data AS "mediaData",p.media_type AS "mediaType",
+  SELECT p.id,p.caption,p.media_data AS "mediaData",p.media_type AS "mediaType",ma.id AS "storedMediaId",ma.object_key AS "storedObjectKey",
          p.created_at AS "createdAt",u.username AS author,
          (SELECT count(*)::int FROM discover_likes l WHERE l.post_id=p.id) AS "likeCount",
          (SELECT count(*)::int FROM discover_boosts b WHERE b.post_id=p.id) AS "boostCount",
          (SELECT count(*)::int FROM discover_comments c WHERE c.post_id=p.id) AS "commentCount",
          EXISTS(SELECT 1 FROM discover_likes l WHERE l.post_id=p.id AND l.user_id=$1) AS "liked",
          EXISTS(SELECT 1 FROM discover_boosts b WHERE b.post_id=p.id AND b.user_id=$1) AS "boosted"
-  FROM discover_posts p JOIN users u ON u.id=p.author_id
+  FROM discover_posts p JOIN users u ON u.id=p.author_id LEFT JOIN media_attachments ma ON p.media_data='media:'||ma.id::text AND ma.is_public=true AND ma.completed_at IS NOT NULL
   ORDER BY ((SELECT count(*) FROM discover_boosts b WHERE b.post_id=p.id)*3 +
             (SELECT count(*) FROM discover_likes l WHERE l.post_id=p.id)) DESC,
            p.created_at DESC LIMIT 100`,[req.user.id]);
@@ -656,20 +666,18 @@ app.get('/api/discover/posts', auth, asyncRoute(async(req,res)=>{
   SELECT c.id,c.post_id AS "postId",c.body,u.username AS author,c.created_at AS "createdAt"
   FROM discover_comments c JOIN users u ON u.id=c.user_id
   WHERE c.post_id=ANY($1::uuid[]) ORDER BY c.created_at ASC`,[ids])).rows;
- res.json({posts:q.rows.map(p=>({...p,comments:comments.filter(c=>c.postId===p.id)}))});
+ res.json({posts:q.rows.map(p=>({...p,mediaData:p.storedObjectKey?presignMediaUrl('GET',p.storedObjectKey,900):p.mediaData,comments:comments.filter(c=>c.postId===p.id)}))});
 }));
 app.post('/api/discover/posts', auth, asyncRoute(async(req,res)=>{
  const data=z.object({
   caption:z.string().max(2000).default(''),
-  mediaData:z.string().min(100).max(8_500_000),
+  mediaId:z.string().uuid(),
   mediaType:z.enum(['image','video'])
  }).parse(req.body);
- const match=data.mediaData.match(/^data:(image\/(?:jpeg|png|webp|gif)|video\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/=]+)$/);
- if(!match)return res.status(400).json({error:'Yalnızca JPEG, PNG, WEBP, GIF, MP4, WEBM veya MOV yüklenebilir.'});
- if(Buffer.byteLength(match[2],'base64')>6*1024*1024)return res.status(413).json({error:'Paylaşım dosyası en fazla 6 MB olabilir.'});
- if((data.mediaType==='image')!==match[1].startsWith('image/'))return res.status(400).json({error:'Dosya türü ile medya türü uyuşmuyor.'});
+ const media=await db.query('SELECT id FROM media_attachments WHERE id=$1 AND sender_id=$2 AND is_public=true AND completed_at IS NOT NULL AND media_type=$3',[data.mediaId,req.user.id,data.mediaType]);
+ if(!media.rowCount)return res.status(400).json({error:'Yüklenen medya bulunamadı veya hazır değil.'});
  const id=randomUUID();
- const q=await db.query('INSERT INTO discover_posts(id,author_id,caption,media_data,media_type) VALUES($1,$2,$3,$4,$5) RETURNING created_at',[id,req.user.id,data.caption,data.mediaData,data.mediaType]);
+ const q=await db.query('INSERT INTO discover_posts(id,author_id,caption,media_data,media_type) VALUES($1,$2,$3,$4,$5) RETURNING created_at',[id,req.user.id,data.caption,'media:'+data.mediaId,data.mediaType]);
  res.status(201).json({id,createdAt:q.rows[0].created_at});
 }));
 app.post('/api/discover/posts/:id/like', auth, asyncRoute(async(req,res)=>{
