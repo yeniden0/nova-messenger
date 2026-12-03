@@ -693,15 +693,21 @@ const renderDiscover=async()=>{
    const actions=document.createElement('div');actions.className='discover-actions';
    const like=document.createElement('button');like.type='button';like.className='discover-action'+(p.liked?' active':'');like.innerHTML=(p.liked?'♥':'♡')+' <span>Beğen</span> <b>'+p.likeCount+'</b>';
    like.onclick=async()=>{try{const d=await api('/discover/posts/'+p.id+'/like',{});p.liked=d.active;p.likeCount=d.count;like.classList.toggle('active',p.liked);like.innerHTML=(p.liked?'♥':'♡')+' <span>Beğen</span> <b>'+p.likeCount+'</b>'}catch(e){showMsg('Beğeni kaydedilemedi: '+e.message,true)}};
-   const boost=document.createElement('button');boost.type='button';boost.className='discover-action'+(p.boosted?' active':'');boost.innerHTML=(p.boosted?'◉':'◎')+' <span>İzlet</span> <b>'+p.boostCount+'</b>';
+   const commentAction=document.createElement('button');commentAction.type='button';commentAction.className='discover-action';commentAction.innerHTML='▢ <span>Yorum</span> <b>'+p.commentCount+'</b>';
+   commentAction.title='Yorumları gör veya yorum yaz';
+   commentAction.onclick=()=>{comments.scrollIntoView({behavior:'smooth',block:'center'});input.focus({preventScroll:true})};
+   const boost=document.createElement('button');boost.type='button';boost.className='discover-action'+(p.boosted?' active':'');boost.innerHTML=(p.boosted?'◉':'◎')+' <span>Hityap</span> <b>'+p.boostCount+'</b>';
    boost.title='Bu paylaşımın Keşfet’te öne çıkmasına destek ol';
-   boost.onclick=async()=>{try{const d=await api('/discover/posts/'+p.id+'/boost',{});p.boosted=d.active;p.boostCount=d.count;boost.classList.toggle('active',p.boosted);boost.innerHTML=(p.boosted?'◉':'◎')+' <span>İzlet</span> <b>'+p.boostCount+'</b>'}catch(e){showMsg('İzlet desteği kaydedilemedi: '+e.message,true)}};
-   actions.append(like,boost);
+   boost.onclick=async()=>{try{const d=await api('/discover/posts/'+p.id+'/boost',{});p.boosted=d.active;p.boostCount=d.count;boost.classList.toggle('active',p.boosted);boost.innerHTML=(p.boosted?'◉':'◎')+' <span>Hityap</span> <b>'+p.boostCount+'</b>'}catch(e){showMsg('Hityap desteği kaydedilemedi: '+e.message,true)}};
+   const share=document.createElement('button');share.type='button';share.className='discover-action';share.innerHTML='➤ <span>Gönder</span>';
+   share.title='Paylaşımı gönder veya bağlantısını paylaş';
+   share.onclick=async()=>{const shareData={title:'NOVA | Keşfet',text:('@'+p.author+' paylaşımı'+(p.caption?' — '+p.caption:'')),url:location.origin};try{if(navigator.share){await navigator.share(shareData)}else if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(shareData.text+' '+shareData.url);showMsg('Paylaşım bağlantısı kopyalandı.')}else{prompt('Paylaşım metnini kopyalayın:',shareData.text+' '+shareData.url)}}catch(e){if(e.name!=='AbortError')showMsg('Paylaşım açılamadı: '+e.message,true)}};
+   actions.append(like,commentAction,boost,share);
    const comments=document.createElement('div');comments.className='discover-comments';
    for(const c of p.comments||[]){const row=document.createElement('div');row.className='discover-comment';const b=document.createElement('b');b.textContent='@'+c.author+' ';row.append(b,document.createTextNode(c.body));comments.append(row)}
    const form=document.createElement('form');form.className='discover-comment-form';
    const input=document.createElement('input');input.type='text';input.maxLength=1000;input.placeholder='Yorum yaz…';input.required=true;
-   const send=document.createElement('button');send.type='submit';send.textContent='Gönder';form.append(input,send);
+   const send=document.createElement('button');send.type='submit';send.textContent='Yorumu gönder';form.append(input,send);
    form.onsubmit=async e=>{e.preventDefault();const body=input.value.trim();if(!body)return;send.disabled=true;try{const c=await api('/discover/posts/'+p.id+'/comments',{body});const row=document.createElement('div');row.className='discover-comment';const b=document.createElement('b');b.textContent='@'+c.author+' ';row.append(b,document.createTextNode(c.body));form.before(row);input.value=''}catch(err){showMsg('Yorum gönderilemedi: '+err.message,true)}finally{send.disabled=false}};
    comments.append(form);card.append(head,media);if(p.caption)card.append(caption);card.append(actions,comments);root.append(card);
   }
