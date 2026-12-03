@@ -945,7 +945,6 @@ const originalPhotoPicker=$('photoFile').onchange,originalVideoPicker=$('videoFi
 wrapTopicFilePicker('photoFile','image',originalPhotoPicker);
 wrapTopicFilePicker('videoFile','video',originalVideoPicker);
 wrapTopicFilePicker('documentFile','document',originalDocumentPicker);
-$('shareLocation').onclick=()=>{if(!navigator.geolocation){showMsg('Bu tarayıcı konum paylaşımını desteklemiyor.',true);return}const btn=$('shareLocation');btn.disabled=true;navigator.geolocation.getCurrentPosition(pos=>{const lat=pos.coords.latitude.toFixed(6),lon=pos.coords.longitude.toFixed(6);$('draft').value='📍 Konumum: https://maps.google.com/?q='+lat+','+lon;$('send').click();btn.disabled=false},err=>{showMsg(err.code===1?'Konum izni verilmedi. Tarayıcı ayarlarından konum izni verin.':'Konum alınamadı. GPS ayarlarını kontrol edin.',true);btn.disabled=false},{enableHighAccuracy:true,timeout:15000,maximumAge:0})};
 $('shareLink').onclick=async()=>{const url=location.origin+'/u/'+encodeURIComponent(me.username);try{await navigator.clipboard.writeText(url);showMsg('Profil bağlantısı kopyalandı: '+url)}catch{showMsg(url)}};
 
 
