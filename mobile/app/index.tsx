@@ -379,7 +379,11 @@ export default function Home() {
           const active = roomRef.current;
           if (current && active?.mode === 'groups' && active.id === packet.groupId) {
             const clear = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(current.publicKey), unb64(privateRef.current));
-            if (clear) setRoomMessages(previous => previous.some(x => x.id === packet.id) ? previous : [...previous, { id: packet.id, text: sodium.to_string(clear), mine: false, createdAt: packet.createdAt }].slice(-300));
+            if (clear) {
+              const incoming: ChatMessage = { id: packet.id, text: sodium.to_string(clear), mine: false, createdAt: packet.createdAt };
+              setRoomMessages(previous => previous.some(x => x.id === packet.id) ? previous : [...previous, incoming].slice(-300));
+              void loadNativeMedia(incoming);
+            }
           }
         }
       } catch (error) {
@@ -543,8 +547,9 @@ export default function Home() {
         } catch {}
       }
       setRoomMessages(decoded);
+      for (const item of decoded) void loadNativeMedia(item);
     } catch {}
-  }, [api]);
+  }, [api, loadNativeMedia]);
 
   useEffect(() => {
     if (!activeRoom || roomRef.current?.mode !== 'topics') return;
@@ -676,6 +681,9 @@ export default function Home() {
         throw new Error('Kendi hesabınla sohbet açamazsın.');
       }
 
+      roomRef.current = null;
+      setActiveRoom(null);
+      setRoomMode('direct');
       peerRef.current = user;
       setPeer(user);
       setTarget(user.username);
@@ -888,8 +896,7 @@ export default function Home() {
         <Pressable style={s.smallButton} onPress={() => openChat()}>
           <Text style={s.buttonText}>Aç</Text>
         </Pressable>
-      </View>
-
+      </View> : null}
 
       <View style={s.roomTabs}>
         <Pressable style={[s.roomTab,roomMode==='direct'&&s.roomTabActive]} onPress={() => { setRoomMode('direct'); setActiveRoom(null); roomRef.current=null; setPeer(null); }}><Text style={s.roomTabText}>Birebir</Text></Pressable>
