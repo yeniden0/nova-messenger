@@ -3,6 +3,7 @@ import { Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressa
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { VideoView, useVideoPlayer } from 'expo-video';
+import { Image as ImageCompressor, Video as VideoCompressor } from 'react-native-compressor';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import sodium from 'libsodium-wrappers';
@@ -103,20 +104,27 @@ export default function Home() {
       });
       if (result.canceled || !result.assets?.length) return;
       const asset = result.assets[0];
-      const size = asset.fileSize || 0;
-      const max = kind === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
-      if (size > max) throw new Error(kind === 'video' ? 'Video 100 MB sınırını aşıyor. Galeriden daha düşük çözünürlüklü bir kopya seçin.' : 'Fotoğraf 25 MB sınırını aşıyor.');
       if (!asset.mimeType?.startsWith(kind === 'video' ? 'video/' : 'image/')) throw new Error('Seçilen dosya türü desteklenmiyor.');
       if (!privateRef.current) throw new Error('Bu cihazda özel anahtar açık değil.');
+      Alert.alert('NOVA', kind === 'video' ? 'Video WhatsApp benzeri kalite ve boyut optimizasyonundan geçiriliyor.' : 'Fotoğraf gönderim için optimize ediliyor.');
+      const uploadUri = kind === 'video'
+        ? await VideoCompressor.compress(asset.uri, { compressionMethod: 'auto', preserveMetadata: false }, () => {})
+        : await ImageCompressor.compress(asset.uri, { compressionMethod: 'auto', maxWidth: 2560, maxHeight: 2560, quality: 0.85 });
+      const fileInfo = await FileSystem.getInfoAsync(uploadUri, { size: true });
+      const size = fileInfo.exists && 'size' in fileInfo ? fileInfo.size : (asset.fileSize || 0);
+      const max = kind === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
+      if (!size || size > max) throw new Error(kind === 'video' ? 'Otomatik sıkıştırma sonrasında video 100 MB sınırını aşıyor.' : 'Optimize edilen fotoğraf 25 MB sınırını aşıyor.');
+      const mimeType = kind === 'video' ? 'video/mp4' : 'image/jpeg';
+      const fileName = (asset.fileName || (kind === 'video' ? 'nova-video.mp4' : 'nova-fotograf.jpg')).replace(/\\.[^.]+$/, kind === 'video' ? '.mp4' : '.jpg');
       const initialized = await api('/api/media/init', {
         to: currentPeer.username,
-        fileName: asset.fileName || (kind === 'video' ? 'nova-video.mp4' : 'nova-fotograf.jpg'),
-        mimeType: asset.mimeType || (kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+        fileName,
+        mimeType,
         mediaType: kind,
         sizeBytes: size,
         ...(kind === 'video' && asset.duration ? { durationSeconds: asset.duration / 1000 } : {})
       });
-      const sourceBase64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      const sourceBase64 = await FileSystem.readAsStringAsync(uploadUri, { encoding: FileSystem.EncodingType.Base64 });
       const sourceBytes = sodium.from_base64(sourceBase64, sodium.base64_variants.ORIGINAL);
       const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
       const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
@@ -131,8 +139,8 @@ export default function Home() {
       if (upload.status < 200 || upload.status >= 300) throw new Error('Şifreli medya yüklenemedi (' + upload.status + ').');
       await api('/api/media/' + initialized.id + '/complete', {});
       const envelope = JSON.stringify({
-        type: kind, mediaId: initialized.id, name: asset.fileName || (kind === 'video' ? 'Video' : 'Fotoğraf'),
-        mime: asset.mimeType, size, key: b64(key), nonce: b64(nonce), duration: asset.duration ? asset.duration / 1000 : undefined
+        type: kind, mediaId: initialized.id, name: fileName,
+        mime: mimeType, size, key: b64(key), nonce: b64(nonce), duration: asset.duration ? asset.duration / 1000 : undefined
       });
       const plain = sodium.from_string(envelope);
       const sent = await api('/api/messages', {
