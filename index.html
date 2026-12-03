@@ -949,15 +949,40 @@ const optimizeChatImage=async file=>{
   return blob&&blob.size<file.size?new File([blob],file.name.replace(/\\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'}):file;
  }catch{return file}
 };
+const compressOversizeVideo=async(file)=>{
+ if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream)throw Error('Bu tarayıcı otomatik video sıkıştırmayı desteklemiyor. 100 MB altında bir video seçin.');
+ const video=document.createElement('video'),sourceUrl=URL.createObjectURL(file);
+ video.muted=true;video.playsInline=true;video.src=sourceUrl;video.preload='auto';
+ await new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(Error('Video açılamadı.'))});
+ const scale=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight));
+ const canvas=document.createElement('canvas');canvas.width=Math.max(2,Math.round(video.videoWidth*scale));canvas.height=Math.max(2,Math.round(video.videoHeight*scale));
+ const ctx=canvas.getContext('2d');const stream=canvas.captureStream(24);
+ let sourceStream=null;try{sourceStream=video.captureStream();for(const track of sourceStream.getAudioTracks())stream.addTrack(track)}catch{}
+ const mime=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+ if(!mime){URL.revokeObjectURL(sourceUrl);throw Error('Tarayıcı desteklenen video sıkıştırma biçimini sunmuyor.')}
+ const chunks=[],recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:1400000,audioBitsPerSecond:96000});
+ const stopped=new Promise((resolve,reject)=>{recorder.ondataavailable=e=>{if(e.data?.size)chunks.push(e.data)};recorder.onerror=()=>reject(Error('Video sıkıştırma başarısız.'));recorder.onstop=resolve});
+ const draw=()=>{if(video.paused||video.ended)return;ctx.drawImage(video,0,0,canvas.width,canvas.height);requestAnimationFrame(draw)};
+ recorder.start(1000);await video.play();draw();
+ await new Promise(resolve=>{video.onended=resolve});
+ recorder.stop();await stopped;stream.getTracks().forEach(t=>t.stop());sourceStream?.getTracks().forEach(t=>t.stop());URL.revokeObjectURL(sourceUrl);
+ const output=new Blob(chunks,{type:mime});
+ if(!output.size||output.size>=file.size)throw Error('Video sıkıştırılamadı. Daha kısa veya daha düşük çözünürlüklü video seçin.');
+ return new File([output],file.name.replace(/\.[^.]+$/,'')+'.webm',{type:'video/webm',lastModified:Date.now()});
+};
 const sendEncryptedMedia=async(file,kind)=>{
- if(!peer)throw Error('Önce birebir sohbet açın. Grup ve konu sohbetlerinde büyük medya aktarımı henüz etkin değil.');
+ if(!peer&&!activeGroup&&!activeTopic)throw Error('Önce birebir, grup veya konu sohbeti açın.');
  if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda şifreleme anahtarı açık değil. Yeniden giriş yapın.');
  const max=kind==='video'?100*1024*1024:25*1024*1024;
- if(file.size>max)throw Error(kind==='video'?'Video en fazla 100 MB olabilir.':'Fotoğraf en fazla 25 MB olabilir.');
- const user=await api('/users/'+encodeURIComponent(peer),undefined,'GET');
- if(!user.publicKey)throw Error('Alıcının şifreleme anahtarı bulunamadı.');
+ if(file.size>max&&kind==='video'){showMsg('Video 100 MB sınırına göre sıkıştırılıyor…');file=await compressOversizeVideo(file)}
+ if(file.size>max)throw Error(kind==='video'?'Sıkıştırma sonrasında video 100 MB sınırını aşıyor.':'Fotoğraf en fazla 25 MB olabilir.');
+ let members=null,peerUser=null,initTarget={};
+ if(activeTopic){members=topicMembers;initTarget={topicId:activeTopic}}
+ else if(activeGroup){members=groupMembers;initTarget={groupId:activeGroup}}
+ else{peerUser=await api('/users/'+encodeURIComponent(peer),undefined,'GET');if(!peerUser.publicKey)throw Error('Alıcının şifreleme anahtarı bulunamadı.');initTarget={to:peer}}
+ if(members&&!members.length)throw Error('Sohbet katılımcıları yüklenemedi. Sohbeti yeniden açın.');
  const duration=kind==='video'?await new Promise((resolve,reject)=>{const v=document.createElement('video'),url=URL.createObjectURL(file);const done=()=>{v.removeAttribute('src');v.load();URL.revokeObjectURL(url)};v.preload='metadata';v.onloadedmetadata=()=>{const n=v.duration;done();if(Number.isFinite(n)&&n>0)resolve(n);else reject(Error('Video süresi okunamadı.'))};v.onerror=()=>{done();reject(Error('Video dosyası açılamadı.'))};v.src=url}):undefined;
- const initialized=await api('/media/init',{to:peer,fileName:file.name,mimeType:file.type||(kind==='video'?'video/mp4':'image/jpeg'),mediaType:kind,sizeBytes:file.size,durationSeconds:duration});
+ const initialized=await api('/media/init',{...initTarget,fileName:file.name,mimeType:file.type||(kind==='video'?'video/webm':'image/jpeg'),mediaType:kind,sizeBytes:file.size,durationSeconds:duration});
  let completed=false;
  try{
   showMsg('Dosya uçtan uca şifreleniyor…');
@@ -967,34 +992,354 @@ const sendEncryptedMedia=async(file,kind)=>{
   const upload=await fetch('/api'+initialized.uploadPath,{method:'PUT',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'},body:new Blob([encrypted],{type:'application/octet-stream'})});
   const uploadResult=await upload.json().catch(()=>({}));
   if(!upload.ok)throw Error(uploadResult.error||'Dosya yüklenemedi ('+upload.status+').');
-  await api('/media/'+initialized.id+'/complete',{});
-  completed=true;
-  const envelope=JSON.stringify({type:kind,mediaId:initialized.id,name:file.name,mime:file.type||(kind==='video'?'video/mp4':'image/jpeg'),size:file.size,key:b64(key),nonce:b64(nonce),duration});
-  const plain=sodium.from_string(envelope),recipientKey=unb64(user.publicKey),ownKey=unb64(me.publicKey);
-  const sent=await api('/messages',{to:peer,ciphertext:b64(sodium.crypto_box_seal(plain,recipientKey)),senderCiphertext:b64(sodium.crypto_box_seal(plain,ownKey))});
-  saveMessage(peer,{id:sent.id,text:envelope,mine:true,createdAt:sent.createdAt});
+  await api('/media/'+initialized.id+'/complete',{});completed=true;
+  const envelope=JSON.stringify({type:kind,mediaId:initialized.id,name:file.name,mime:file.type||(kind==='video'?'video/webm':'image/jpeg'),size:file.size,key:b64(key),nonce:b64(nonce),duration});
+  const plain=sodium.from_string(envelope);
+  if(activeTopic||activeGroup){
+   const ciphertexts={};
+   for(const member of members){if(!member.publicKey)throw Error('@'+member.username+' kullanıcısının şifreleme anahtarı bulunamadı.');ciphertexts[member.id]=b64(sodium.crypto_box_seal(plain,unb64(member.publicKey)))}
+   const path=activeTopic?'/topics/'+activeTopic+'/messages':'/groups/'+activeGroup+'/messages';
+   const sent=await api(path,{ciphertexts});
+   const item={id:sent.id,text:envelope,mine:true,sender:me.username,createdAt:sent.createdAt};
+   if(activeTopic){topicMessages.push(item);renderTopicMessages()}else{groupMessages.push(item);renderGroupMessages()}
+  }else{
+   const sent=await api('/messages',{to:peer,ciphertext:b64(sodium.crypto_box_seal(plain,unb64(peerUser.publicKey))),senderCiphertext:b64(sodium.crypto_box_seal(plain,unb64(me.publicKey)))});
+   saveMessage(peer,{id:sent.id,text:envelope,mine:true,createdAt:sent.createdAt});
+  }
   showMsg(kind==='video'?'Video şifrelenerek gönderildi.':'Fotoğraf şifrelenerek gönderildi.');
  }catch(error){if(!completed)try{await api('/media/'+initialized.id,undefined,'DELETE')}catch{}throw error}
 };
 $('videoFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!file.type.startsWith('video/')&&!/\\.(mp4|mov|m4v|webm|3gp|3gpp)$/i.test(file.name||'')){showMsg('Lütfen video dosyası seçin.',true);return}try{await sendEncryptedMedia(file,'video')}catch(err){showMsg('Video gönderilemedi: '+err.message,true)}};
 $('photoFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!file.type.startsWith('image/')){showMsg('Lütfen fotoğraf seçin.',true);return}try{const optimized=await optimizeChatImage(file);await sendEncryptedMedia(optimized,'image')}catch(err){showMsg('Fotoğraf gönderilemedi: '+err.message,true)}};
-$('plusMenu').onclick=()=>{const menu=$('attachMenu');const opening=menu.classList.contains('hidden');menu.classList.toggle('hidden');$('plusMenu').setAttribute('aria-expanded',String(opening));$('plusMenu').textContent=opening?'×':'＋'};$('attachMenu').onclick=e=>{const b=e.target.closest('button[data-action]');if(!b)return;const a=b.dataset.action;$('attachMenu').classList.add('hidden');$('plusMenu').setAttribute('aria-expanded','false');$('plusMenu').textContent='＋';if(a==='photos')$('photoFile').click();else if(a==='camera')$('cameraFile').click();else if(a==='video')$('videoFile').click();else if(a==='location'){if(!navigator.geolocation){showMsg('Bu tarayıcı konum paylaşımını desteklemiyor.',true);return}b.disabled=true;navigator.geolocation.getCurrentPosition(pos=>{const lat=pos.coords.latitude.toFixed(6),lon=pos.coords.longitude.toFixed(6);$('draft').value='📍 Konumum: https://maps.google.com/?q='+lat+','+lon;b.disabled=false;$('send').click()},err=>{showMsg(err.code===1?'Konum izni verilmedi. Tarayıcı ayarlarından konum izni verin.':'Konum alınamadı. GPS ayarlarını kontrol edin.',true);b.disabled=false},{enableHighAccuracy:true,timeout:15000,maximumAge:0})}else if(a==='document')$('documentFile').click();else if(a==='contact'){const name=prompt('Kişinin adı:');if(!name)return;const phone=prompt('Telefon veya iletişim bilgisi:');if(phone)$('draft').value='👤 Kişi: '+name+' · '+phone;}else if(a==='poll'){const q=prompt('Anket sorusu:');if(!q)return;const opts=prompt('Seçenekleri virgülle ayırarak yazın:');if(opts)$('draft').value='📊 Anket: '+q+'\n'+opts.split(',').map((x,i)=>(i+1)+'. '+x.trim()).join('\n');}else if(a==='event'){const name=prompt('Etkinlik adı:');if(!name)return;const date=prompt('Tarih ve saat:');if(date)$('draft').value='📅 Etkinlik: '+name+' · '+date;}};$('cameraFile').onchange=e=>{const f=e.target.files?.[0];if(f){const dt=new DataTransfer();dt.items.add(f);$('photoFile').files=dt.files;$('photoFile').dispatchEvent(new Event('change'))}e.target.value=''};$('documentFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!peer){showMsg('Önce bir sohbet açın.',true);return}if(!privateKey){showMsg('Bu cihazda şifreleme anahtarı açık değil. Önce kurtarma anahtarıyla hesabınızı kurtarın.',true);return}if(file.size>6*1024*1024){showMsg('Belge en fazla 6 MB olabilir.',true);return}try{showMsg('Belge şifreleniyor…');const u=await api('/users/'+encodeURIComponent(peer),undefined,'GET');const data=await new Promise((resolve,reject)=>{const fr=new FileReader();fr.onerror=()=>reject(Error('Dosya okunamadı.'));fr.onload=()=>resolve(fr.result);fr.readAsDataURL(file)});const env=JSON.stringify({type:'document',name:file.name,mime:file.type||'application/octet-stream',data});const plain=sodium.from_string(env);const enc=sodium.crypto_box_seal(plain,unb64(u.publicKey));if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda özel anahtar açık değil. Kurtarma anahtarıyla hesabınızı kurtarın.');const ownKey=unb64(me.publicKey);if(ownKey.length!==sodium.crypto_box_PUBLICKEYBYTES)throw Error('Gönderici açık anahtarı geçersiz. Yeniden giriş yapın.');const selfEncrypted=sodium.crypto_box_seal(plain,ownKey);const d=await api('/messages',{to:peer,ciphertext:b64(enc),senderCiphertext:b64(selfEncrypted)});saveMessage(peer,{id:d.id,text:env,mine:true,createdAt:d.createdAt});showMsg('Belge şifrelenerek gönderildi.')}catch(err){showMsg('Belge gönderilemedi: '+err.message,true)}};const sendTopicAttachment=async(file,kind)=>{
- if(!activeTopic)throw Error('Konu sohbeti açık değil.');
- if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda özel anahtar açık değil. Hesabınızı kurtarın.');
- const maxBytes=Math.min(3*1024*1024,Math.floor(12*1024*1024/Math.max(1,topicMembers.length)/1.8));if(file.size>maxBytes)throw Error('Bu katılımcı sayısında dosya sınırı '+(maxBytes/1024/1024).toFixed(1)+' MB. Daha küçük bir dosya seçin.');
- const recipientMembers=topicMembers;
- if(!recipientMembers.length)throw Error('Konu katılımcıları yüklenemedi. Konuyu yeniden açın.');
- const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Dosya okunamadı.'));reader.onload=()=>resolve(reader.result);reader.readAsDataURL(file)});
- const envelope=JSON.stringify(kind==='document'?{type:'document',name:file.name,mime:file.type||'application/octet-stream',data}:{type:kind,data});
- const plain=sodium.from_string(envelope),ciphertexts={};
- for(const member of recipientMembers){
-  if(!member.publicKey)throw Error('@'+member.username+' kullanıcısının açık anahtarı bulunamadı.');
-  ciphertexts[member.id]=b64(sodium.crypto_box_seal(plain,unb64(member.publicKey)));
- }
- await api('/topics/'+activeTopic+'/messages',{ciphertexts});
- topicMessages.push({id:'local-'+Date.now(),text:envelope,mine:true,sender:me.username,createdAt:new Date().toISOString()});
- renderTopicMessages();
+$('plusMenu').onclick=()=>{const menu=$('attachMenu');const opening=menu.classList.contains('hidden');menu.classList.toggle('hidden');$('plusMenu').setAttribute('aria-expanded',String(opening));$('plusMenu').textContent=opening?'×':'＋'};$('attachMenu').onclick=e=>{const b=e.target.closest('button[data-action]');if(!b)return;const a=b.dataset.action;$('attachMenu').classList.add('hidden');$('plusMenu').setAttribute('aria-expanded','false');$('plusMenu').textContent='＋';if(a==='photos')$('photoFile').click();else if(a==='camera')$('cameraFile').click();else if(a==='video')$('videoFile').click();else if(a==='location'){if(!navigator.geolocation){showMsg('Bu tarayıcı konum paylaşımını desteklemiyor.',true);return}b.disabled=true;navigator.geolocation.getCurrentPosition(pos=>{const lat=pos.coords.latitude.toFixed(6),lon=pos.coords.longitude.toFixed(6);$('draft').value='📍 Konumum: https://maps.google.com/?q='+lat+','+lon;b.disabled=false;$('send').click()},err=>{showMsg(err.code===1?'Konum izni verilmedi. Tarayıcı ayarlarından konum izni verin.':'Konum alınamadı. GPS ayarlarını kontrol edin.',true);b.disabled=false},{enableHighAccuracy:true,timeout:15000,maximumAge:0})}else if(a==='document')$('documentFile').click();else if(a==='contact'){const name=prompt('Kişinin adı:');if(!name)return;const phone=prompt('Telefon veya iletişim bilgisi:');if(phone)$('draft').value='👤 Kişi: '+name+' · '+phone;}else if(a==='poll'){const q=prompt('Anket sorusu:');if(!q)return;const opts=prompt('Seçenekleri virgülle ayırarak yazın:');if(opts)$('draft').value='📊 Anket: '+q+'\n'+opts.split(',').map((x,i)=>(i+1)+'. '+x.trim()).join('\n');}else if(a==='event'){const name=prompt('Etkinlik adı:');if(!name)return;const date=prompt('Tarih ve saat:');if(date)$('draft').value='📅 Etkinlik: '+name+' · '+date;}};$('cameraFile').onchange=e=>{const f=e.target.files?.[0];if(f){const dt=new DataTransfer();dt.items.add(f);$('photoFile').files=dt.files;$('photoFile').dispatchEvent(new Event('change'))}e.target.value=''};$('documentFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!peer){showMsg('Önce bir sohbet açın.',true);return}if(!privateKey){showMsg('Bu cihazda şifreleme anahtarı açık değil. Önce kurtarma anahtarıyla hesabınızı kurtarın.',true);return}if(file.size>6*1024*1024){showMsg('Belge en fazla 6 MB olabilir.',true);return}try{showMsg('Belge şifreleniyor…');const u=await api('/users/'+encodeURIComponent(peer),undefined,'GET');const data=await new Promise((resolve,reject)=>{const fr=new FileReader();fr.onerror=()=>reject(Error('Dosya okunamadı.'));fr.onload=()=>resolve(fr.result);fr.readAsDataURL(file)});const env=JSON.stringify({type:'document',name:file.name,mime:file.type||'application/octet-stream',data});const plain=sodium.from_string(env);const enc=sodium.crypto_box_seal(plain,unb64(u.publicKey));if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda özel anahtar açık değil. Kurtarma anahtarıyla hesabınızı kurtarın.');const ownKey=unb64(me.publicKey);if(ownKey.length!==sodium.crypto_box_PUBLICKEYBYTES)throw Error('Gönderici açık anahtarı geçersiz. Yeniden giriş yapın.');const selfEncrypted=sodium.crypto_box_seal(plain,ownKey);const d=await api('/messages',{to:peer,ciphertext:b64(enc),senderCiphertext:b64(selfEncrypted)});saveMessage(peer,{id:d.id,text:env,mine:true,createdAt:d.createdAt});showMsg('Belge şifrelenerek gönderildi.')}catch(err){showMsg('Belge gönderilemedi: '+err.message,true)}};const sendTopicAttachment=async(file,kind)=>sendEncryptedMedia(file,kind);
+const wrapTopicFilePicker=(id,kind,original)=>{
+ $(id).onchange=async e=>{
+  const file=e.target.files?.[0];if(!file)return;
+  if(!activeTopic){await original(e);return}e.target.value='';
+  try{
+   if(kind==='image'&&!file.type.startsWith('image/'))throw Error('Lütfen bir fotoğraf seçin.');
+   if(kind==='video'&&!file.type.startsWith('video/')&&!/\.(mp4|mov|m4v|webm|3gp|3gpp)$/i.test(file.name||''))throw Error('Lütfen video dosyası seçin.');
+   showMsg('Dosya uçtan uca şifreleniyor…');
+   if(kind==='image'){
+    const optimized=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Fotoğraf okunamadı.'));reader.onload=()=>{const im=new Image();im.onerror=()=>reject(Error('Fotoğraf açılamadı.'));im.onload=()=>{const scale=Math.min(1,1280/Math.max(im.width,im.height));const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(im.width*scale));canvas.height=Math.max(1,Math.round(im.height*scale));canvas.getContext('2d').drawImage(im,0,0,canvas.width,canvas.height);resolve(new Promise(done=>canvas.toBlob(blob=>done(blob||file),'image/jpeg',.78)))};im.src=reader.result};reader.readAsDataURL(file)});
+    await sendTopicAttachment(new File([optimized],file.name.replace(/\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'}),'image');
+   }else await sendTopicAttachment(file,kind);
+   showMsg('Dosya konu sohbetine şifrelenerek gönderildi.');
+  }catch(error){showMsg('Dosya gönderilemedi: '+error.message,true)}
+ };
 };
+const originalPhotoPicker=$('photoFile').onchange,originalVideoPicker=$('videoFile').onchange,originalDocumentPicker=$('documentFile').onchange;
+wrapTopicFilePicker('photoFile','image',originalPhotoPicker);
+wrapTopicFilePicker('videoFile','video',originalVideoPicker);
+wrapTopicFilePicker('documentFile','document',originalDocumentPicker);
+$('shareLink').onclick=async()=>{const url=location.origin+'/u/'+encodeURIComponent(me.username);try{await navigator.clipboard.writeText(url);showMsg('Profil bağlantısı kopyalandı: '+url)}catch{showMsg(url)}};
+
+
+const accountMenu=$('accountMenu');
+$('topRight').addEventListener('click',()=>{const open=accountMenu.classList.toggle('hidden')===false;$('topRight').setAttribute('aria-expanded',String(open))});
+document.addEventListener('click',event=>{if(!event.target.closest('.account-menu-wrap')){accountMenu.classList.add('hidden');$('topRight').setAttribute('aria-expanded','false')}});
+$('accountProfile').onclick=()=>{accountMenu.classList.add('hidden');$('topRight').setAttribute('aria-expanded','false');if(!me?.username){showMsg('Profil açılamadı: oturum bilgisi bulunamadı.',true);return}location.href='/u/'+encodeURIComponent(me.username)};
+$('logout').onclick=async()=>{try{await api('/logout',{})}catch{}token='';me=null;privateKey=null;localStorage.removeItem('nova_token');location.reload()};
+async function restoreSession(){
+ let t='',u='';
+ try{t=localStorage.getItem('nova_token')||'';u=localStorage.getItem('nova_user')||''}catch(e){console.warn('NOVA storage unavailable',e);return}
+ if(!t||!u)return;
+ token=t;
+ try{
+  const d=await api('/me',undefined,'GET');
+  let secret=null;
+  try{await sodium.ready;const saved=localStorage.getItem('nova_private_'+u);if(saved)secret=unb64(saved)}catch(e){console.warn('NOVA local key unavailable',e)}
+  if(!secret){
+   // A valid login session is not enough to decrypt messages. Never open the chat
+   // without its private key: return to the normal login screen so the password
+   // can unlock the passwordVault before the user enters any conversation.
+   try{localStorage.removeItem('nova_token')}catch{}
+   token='';me=null;privateKey=null;
+   $('app').classList.add('hidden');$('auth').classList.remove('hidden');
+   $('loginUser').value=u;$('loginPass').value='';setTab('login');
+   $('keyUnlockPanel')?.classList.add('hidden');
+   showMsg('Bu cihazda güvenli anahtar bulunamadı. Mesajlaşmaya devam etmek için hesap şifrenizle giriş yapın.',false);
+   return;
+  }
+  enter({token:t,user:d},secret);
+  $('keyUnlockPanel')?.classList.add('hidden');
+  $('appMsg').classList.add('hidden');
+ }catch(e){
+  console.warn('NOVA session restore failed; saved token retained',e);
+  const expired=/401|Oturum geçersiz|Oturum gerekli|süresi dolmuş/i.test(String(e.message||e));
+  if(expired){try{localStorage.removeItem('nova_token')}catch{}token='';}
+  else showMsg('Oturum bilgisi korundu ancak sunucuya şu an ulaşılamıyor. İnternet bağlantısı geldiğinde otomatik yeniden denenecek.',true);
+ }
+}
+
+function syncVisibleViewport(){
+ const vv=window.visualViewport;
+ const h=vv&&vv.height?vv.height:window.innerHeight;
+ document.documentElement.style.setProperty('--nova-visible-height',h+'px');
+}
+syncVisibleViewport();
+window.addEventListener('resize',syncVisibleViewport,{passive:true});
+if(window.visualViewport){window.visualViewport.addEventListener('resize',syncVisibleViewport,{passive:true});window.visualViewport.addEventListener('scroll',syncVisibleViewport,{passive:true});}
+void restoreSession();
+window.addEventListener('online',()=>{if(!me&&token)void restoreSession();});
+})();
+</script></body></htmlconst renderGroupMessages=()=>{
+ $('chatlog').innerHTML='';
+ for(const m of groupMessages){
+  const d=document.createElement('div');d.className='bubble'+(m.mine?' mine':'');
+  const who=document.createElement('small');who.textContent=m.mine?'Sen':'@'+m.sender;who.style.cssText='display:block;font-size:11px;color:#71808a;margin-bottom:4px';
+  const body=document.createElement('div');let payload=null;try{payload=JSON.parse(m.text)}catch{}
+  if((payload?.type==='image'||payload?.type==='video')&&payload.mediaId&&payload.key&&payload.nonce){const loading=document.createElement('div');loading.className='stamp';loading.textContent='Şifreli medya yükleniyor…';body.append(loading);void loadEncryptedMedia(payload,body)}
+  else if(payload?.type==='image'&&typeof payload.data==='string'&&/^data:image\\//i.test(payload.data)){const img=document.createElement('img');img.src=payload.data;img.alt='Gönderilen fotoğraf';img.style.cssText='max-width:min(100%,320px);max-height:420px';body.append(img)}
+  else if(payload?.type==='video'&&typeof payload.data==='string'&&/^data:video\\//i.test(payload.data)){const video=document.createElement('video');video.src=payload.data;video.controls=true;video.playsInline=true;video.style.cssText='width:min(100%,360px);max-height:420px';body.append(video)}
+  else body.textContent=m.text;
+  const stamp=document.createElement('div');stamp.className='stamp';stamp.textContent=m.createdAt?new Date(m.createdAt).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}):'';
+  d.append(who,body,stamp);$('chatlog').append(d);
+ }
+ $('chatlog').scrollTop=$('chatlog').scrollHeight;
+};
+$('newGroup').onclick=async()=>{
+ const name=prompt('Grup adı:');if(!name?.trim())return;
+ const names=(prompt('Üye kullanıcı adları (virgülle ayırın):')||'').split(',').map(x=>x.trim().replace(/^@/,'')).filter(Boolean);
+ if(!names.length){showMsg('Gruba en az bir kullanıcı ekleyin.',true);return}
+ try{const g=await api('/groups',{name:name.trim(),members:names});await renderGroups();await openGroup(g.id,g.name);showMsg('Grup oluşturuldu.')}catch(e){showMsg('Grup oluşturulamadı: '+e.message,true)}
+};
+$('newStatus').onclick=async()=>{
+ const text=prompt('Durum metniniz (24 saat sonra silinir):');if(!text?.trim())return;
+ const names=(prompt('Durumu görebilecek kullanıcı adları (virgülle ayırın):')||'').split(',').map(x=>x.trim().replace(/^@/,'')).filter(Boolean);
+ if(!names.length){showMsg('Durum için en az bir alıcı belirtin.',true);return}
+ try{
+  const recipients=[me.username,...names];const ciphertexts={};
+  for(const name of [...new Set(recipients)]){const u=name===me.username?me:await api('/users/'+encodeURIComponent(name),undefined,'GET');ciphertexts[u.id]=b64(sodium.crypto_box_seal(sodium.from_string(text),unb64(u.publicKey)))}
+  await api('/statuses',{ciphertexts,durationHours:24});showMsg('Durum 24 saatliğine seçtiğin kullanıcılara paylaşıldı.');
+ }catch(e){showMsg('Durum paylaşılamadı: '+e.message,true)}
+};
+$('viewStatuses').onclick=async()=>{
+ try{const data=await api('/statuses',undefined,'GET');const rows=data.statuses||[];if(!rows.length){showMsg('Görüntülenebilir aktif durum yok.');return}
+  const lines=[];for(const s of rows){try{const clear=sodium.crypto_box_seal_open(unb64(s.ciphertext),unb64(me.publicKey),privateKey);if(clear)lines.push('@'+s.owner+': '+sodium.to_string(clear))}catch{}}
+  alert(lines.length?lines.join('\n\n'):'Açılabilen durum bulunamadı.');
+ }catch(e){showMsg('Durumlar yüklenemedi: '+e.message,true)}
+};
+
+const history=()=>readLocal(peer);
+const attachmentCache=new Map();
+const render=()=>{$('chatlog').innerHTML='';for(const m of history()){const full=attachmentCache.get(m.id);bubble(full?.text??m.text,m.mine,m.createdAt,m.deliveredAt)}};
+const loadEncryptedMedia=async(payload,container)=>{
+ try{
+  const meta=await api('/media/'+encodeURIComponent(payload.mediaId),undefined,'GET');
+  const response=await fetch(meta.downloadUrl);if(!response.ok)throw Error('Medya dosyası indirilemedi.');
+  const encrypted=new Uint8Array(await response.arrayBuffer());
+  const clear=sodium.crypto_secretbox_open_easy(encrypted,unb64(payload.nonce),unb64(payload.key));
+  if(!clear)throw Error('Medya şifresi doğrulanamadı.');
+  const blob=new Blob([clear],{type:payload.mime||meta.mimeType||'application/octet-stream'}),url=URL.createObjectURL(blob);
+  container.innerHTML='';
+  if(payload.type==='video'){
+   const video=document.createElement('video');video.src=url;video.controls=true;video.playsInline=true;video.preload='metadata';video.style.cssText='display:block;width:min(100%,420px);max-height:520px;border-radius:12px;background:#111';container.append(video);
+  }else{
+   const img=document.createElement('img');img.src=url;img.alt='Uçtan uca şifreli fotoğraf';img.loading='lazy';img.style.cssText='display:block;max-width:min(100%,420px);max-height:520px;border-radius:12px;object-fit:contain';container.append(img);
+  }
+  const label=document.createElement('small');label.className='stamp';label.textContent=(payload.name||'Medya')+' · '+(Number(payload.size||0)/1024/1024).toFixed(1)+' MB';container.append(label);
+ }catch(error){container.textContent='Medya açılamadı: '+error.message}
+};
+const bubble=(text,mine,at,deliveredAt)=>{const d=document.createElement('div');d.className='bubble'+(mine?' mine':'');const t=document.createElement('div');let payload=null;try{payload=JSON.parse(text)}catch{}if(payload?.type==='image'&&typeof payload.data==='string'&&/^data:image\/(jpeg|png|webp);base64,/.test(payload.data)){const img=document.createElement('img');img.src=payload.data;img.alt='Gönderilen fotoğraf';img.loading='lazy';img.style.cssText='display:block;max-width:min(100%,320px);max-height:420px;border-radius:9px;object-fit:contain';t.append(img)}else if(payload?.type==='video'&&typeof payload.data==='string'&&/^data:video\/[a-z0-9.+-]+;base64,/i.test(payload.data)){const video=document.createElement('video');video.src=payload.data;video.controls=true;video.playsInline=true;video.preload='metadata';video.style.cssText='display:block;width:min(100%,360px);max-height:420px;border-radius:9px;background:#111';t.append(video)}else if(payload?.type==='document'&&typeof payload.data==='string'&&/^data:/i.test(payload.data)){const a=document.createElement('a');a.href=payload.data;a.download=payload.name||'nova-belge';a.textContent='📄 '+(payload.name||'Belgeyi indir');a.style.cssText='display:block;padding:12px;color:#087e72;font-weight:600';t.append(a)}else{const loc=String(text).match(/^📍 Konumum: (https:\/\/maps\.google\.com\/\?q=[0-9.,-]+)$/);if(loc){t.append(document.createTextNode('📍 Konumum: '));const a=document.createElement('a');a.href=loc[1];a.target='_blank';a.rel='noopener noreferrer';a.textContent='Haritada aç';t.append(a)}else t.textContent=text}const s=document.createElement('div');s.className='stamp';s.textContent=at?new Date(at).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}):'';if(mine&&deliveredAt){const ticks=document.createElement('span');ticks.className='nova-delivery-ticks';ticks.textContent=' ✓✓';ticks.setAttribute('aria-label','Teslim edildi');s.append(ticks)}d.append(t,s);$('chatlog').append(d);$('chatlog').scrollTop=$('chatlog').scrollHeight};
+const saveMessage=(name,item)=>{let list=readLocal(name);let attachment=false;try{const p=JSON.parse(item.text);attachment=(p?.type==='video'||p?.type==='document')&&typeof p.data==='string';if(attachment)attachmentCache.set(item.id,item)}catch{}if(list.some(x=>x.id===item.id)){if(attachment&&peer===name)render();return true}let stored=item;if(attachment)stored={...item,text:JSON.parse(item.text).type==='video'?'📹 Video mesajı':'📄 '+(JSON.parse(item.text).name||'Belge')};list.push(stored);let saved=writeLocalHistory(name,list.slice(-2000));if(!saved)saved=writeLocalHistory(name,list.slice(-100));if(!saved){console.warn('NOVA: encrypted local storage unavailable; message remains pending on server.');return false}void renderConversations();if(peer===name)render();return true};
+const receive=async p=>{try{if(!privateKey){console.warn('NOVA: mesajı açmak için kurtarma anahtarı gerekli.');return false}const clear=sodium.crypto_box_seal_open(unb64(p.ciphertext),unb64(me.publicKey),privateKey);if(!clear)throw Error('Mesaj çözülemedi.');const saved=saveMessage(p.from,{id:p.id,text:sodium.to_string(clear),mine:false,createdAt:p.createdAt});if(!saved)return false;if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'ack',id:p.id}));else await api('/messages/'+p.id+'/ack',{},'POST');return true}catch(e){console.error('NOVA receive',e);return false}};
+const sync=async()=>{if(!token)return;try{const d=await api('/messages/pending',undefined,'GET');for(const m of d.messages||[])await receive({id:m.id,from:m.sender,ciphertext:m.ciphertext,createdAt:m.createdAt});void renderConversations()}catch(e){console.warn(e)}};
+function connect(){if(ws)ws.close();ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws?token='+encodeURIComponent(token));ws.onmessage=e=>{try{const p=JSON.parse(e.data);if(p.type==='message')void receive(p);else if(p.type==='group_message'&&p.groupId===activeGroup&&p.from!==me.username){try{const clear=sodium.crypto_box_seal_open(unb64(p.ciphertext),unb64(me.publicKey),privateKey);if(clear){groupMessages.push({id:p.id,text:sodium.to_string(clear),mine:false,sender:p.from,createdAt:p.createdAt});renderGroupMessages()}}catch(e){console.warn('Group decrypt',e)}}else if(p.type==='call_signal')void handleCallSignal(p)}catch{}};ws.onopen=()=>void sync();ws.onclose=()=>{if(token)setTimeout(()=>{if(token)connect()},3000)};if(syncTimer)clearInterval(syncTimer);syncTimer=setInterval(()=>void sync(),12000)};
+
+// NOVA audio/video calling: WebRTC media with authenticated WebSocket signaling.
+let callPc=null,callStream=null,callPeer=null,callRole=null,pendingOffer=null,pendingMedia="audio",callMediaType="audio",queuedIce=[];
+const callPanel=$('callPanel'),callStatus=$('callStatus'),acceptCall=$('acceptCall'),declineCall=$('declineCall'),endCall=$('endCall');
+const signal=(type,payload={})=>{if(!ws||ws.readyState!==WebSocket.OPEN)throw Error('Bağlantı kurulamadı. Birkaç saniye sonra tekrar deneyin.');ws.send(JSON.stringify({type:'call_signal',to:callPeer,signal:{type,...payload}}))};
+const showCall=(status,incoming=false)=>{callPanel.classList.remove('hidden');callStatus.textContent=status;acceptCall.classList.toggle('hidden',!incoming);endCall.classList.toggle('hidden',incoming);declineCall.classList.toggle('hidden',!incoming&&!callPc)};
+async function makePeer(mediaType="audio"){
+ if(!navigator.mediaDevices?.getUserMedia)throw Error("Bu cihazda kamera/mikrofon erişimi desteklenmiyor. HTTPS üzerinden açın.");
+ callMediaType=mediaType;
+ try{callStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:mediaType==="video"?{facingMode:"user",width:{ideal:640},height:{ideal:480},frameRate:{ideal:24,max:30}}:false});}catch(error){const n=error?.name||'';if(n==='NotAllowedError'||n==='PermissionDeniedError'||n==='SecurityError')throw Error(mediaType==='video'?'Kamera veya mikrofon izni reddedildi. Android Chrome > Site ayarları > Kamera ve Mikrofon bölümünden nova-messenger sitesine İzin verin; ardından sayfayı yenileyin.':'Mikrofon izni reddedildi. Android Chrome > Site ayarları > Mikrofon bölümünden nova-messenger sitesine İzin verin; ardından sayfayı yenileyin.');if(n==='NotFoundError'||n==='DevicesNotFoundError')throw Error('Bu cihazda kullanılabilir kamera veya mikrofon bulunamadı.');throw error;}
+ callPc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"},{urls:"stun:stun.cloudflare.com:3478"}]});
+ callStream.getTracks().forEach(track=>callPc.addTrack(track,callStream));
+ $("callMedia").classList.toggle("hidden",mediaType!=="video");
+ if(mediaType==="video"){$("localVideo").srcObject=callStream;$("localVideo").play().catch(()=>{});}
+ callPc.ontrack=e=>{const stream=e.streams[0];if(callMediaType==="video"){$("remoteVideo").srcObject=stream;$("remoteVideo").play().catch(()=>{});}else{$("remoteAudio").srcObject=stream;$("remoteAudio").play().catch(()=>{});}};
+ callPc.onicecandidate=e=>{if(e.candidate&&callPeer){try{signal('ice',{candidate:e.candidate})}catch(err){console.warn('ICE signal',err)}}};
+ callPc.onconnectionstatechange=()=>{if(!callPc)return; if(callPc.connectionState==='connected'){callStatus.textContent='Sesli görüşme devam ediyor';}else if(['failed','disconnected'].includes(callPc.connectionState)){callStatus.textContent='Bağlantı kesildi';}};
+}
+async function startCall(mediaType="audio"){
+ if(!peer)throw Error("Önce bir sohbet açın.");
+ if(callPc||pendingOffer)throw Error("Zaten bir arama sürüyor.");
+ if(!ws||ws.readyState!==WebSocket.OPEN)throw Error("Mesaj bağlantısı henüz hazır değil.");
+ callPeer=peer;callRole="caller";callMediaType=mediaType;showCall("@"+callPeer+(mediaType==="video"?" görüntülü aranıyor…":" aranıyor…"));
+ await makePeer(mediaType);const offer=await callPc.createOffer();await callPc.setLocalDescription(offer);signal("offer",{description:callPc.localDescription,media:mediaType});
+}
+async function startVoiceCall(){return startCall("audio")}
+async function startVideoCall(){return startCall("video")}
+async function acceptVoiceCall(){
+ if(!pendingOffer||!callPeer)return;
+ try{callRole="callee";await makePeer(pendingMedia);await callPc.setRemoteDescription(pendingOffer);for(const c of queuedIce)await callPc.addIceCandidate(c);queuedIce=[];const answer=await callPc.createAnswer();await callPc.setLocalDescription(answer);signal('answer',{description:callPc.localDescription});showCall('@'+callPeer+' ile bağlanıyor…')}
+ catch(e){showMsg('Arama başlatılamadı: '+e.message,true);await endVoiceCall(false)}
+}
+async function endVoiceCall(notify=true){
+ const other=callPeer;
+ if(notify&&other&&ws?.readyState===WebSocket.OPEN){try{signal('hangup')}catch{}}
+ if(callPc){callPc.ontrack=null;callPc.onicecandidate=null;callPc.close();callPc=null}
+ if(callStream){callStream.getTracks().forEach(t=>t.stop());callStream=null}
+ $("remoteAudio").srcObject=null;$("remoteVideo").srcObject=null;$("localVideo").srcObject=null;$("callMedia").classList.add("hidden");callPeer=null;callRole=null;pendingOffer=null;pendingMedia="audio";callMediaType="audio";queuedIce=[];callPanel.classList.add("hidden");acceptCall.classList.add('hidden');endCall.classList.add('hidden');declineCall.classList.remove('hidden');
+}
+async function handleCallSignal(packet){
+ const from=String(packet.from||'');const s=packet.signal||{};
+ if(!from||!s.type)return;
+ if(s.type==='offer'){
+  if(callPc||pendingOffer){if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'call_signal',to:from,signal:{type:'busy'}}));return}
+  callPeer=from;pendingOffer=s.description;pendingMedia=s.media==="video"?"video":"audio";showCall("@"+from+(pendingMedia==="video"?" görüntülü arıyor":" sizi arıyor"),true);return;
+ }
+ if(from!==callPeer)return;
+ if(s.type==='answer'&&callPc&&callRole==='caller'){await callPc.setRemoteDescription(s.description);for(const c of queuedIce)await callPc.addIceCandidate(c);queuedIce=[];showCall('@'+from+' ile bağlantı kuruluyor…')}
+ else if(s.type==='ice'&&s.candidate){if(callPc?.remoteDescription)await callPc.addIceCandidate(s.candidate);else queuedIce.push(s.candidate)}
+ else if(s.type==='hangup'||s.type==='decline'){await endVoiceCall(false);showMsg('@'+from+' aramayı sonlandırdı.')}
+ else if(s.type==='busy'){await endVoiceCall(false);showMsg('@'+from+' şu anda başka bir aramada.')}else if(s.type==='unavailable'){await endVoiceCall(false);showMsg('@'+from+' şu anda çevrimiçi değil.')}
+}
+$("voiceCall").onclick=async()=>{try{await startVoiceCall()}catch(e){await endVoiceCall(false);showMsg("Sesli arama başlatılamadı: "+e.message,true)}};
+$("videoCall").onclick=async()=>{try{await startVideoCall()}catch(e){await endVoiceCall(false);showMsg("Görüntülü arama başlatılamadı: "+e.message,true)}};
+acceptCall.onclick=()=>void acceptVoiceCall();
+declineCall.onclick=()=>{if(callPeer&&ws?.readyState===WebSocket.OPEN){try{signal('decline')}catch{}}void endVoiceCall(false)};
+endCall.onclick=()=>void endVoiceCall(true);
+
+const openChat=async name=>{try{activeGroup=null;activeTopic=null;activeTopicCreator=null;$('topicAddMembers')?.classList.add('hidden');groupMembers=[];groupMessages=[];$('keyUnlockPanel')?.classList.add('hidden');name=name.trim().replace(/^@/,'').toLowerCase();if(!name)throw Error('Kullanıcı adını yaz.');const u=await api('/users/'+encodeURIComponent(name),undefined,'GET');if(u.username===me.username)throw Error('Kendinle sohbet açamazsın.');peer=u.username;$('app').classList.add('chat-open');$('chatTitle').textContent='@'+peer;$('chatSub').textContent='Uçtan uca şifreli sohbet';$('empty').classList.add('hidden');$('chatlog').classList.remove('hidden');$('composer').classList.remove('hidden');try{const remote=(await api('/conversations/'+encodeURIComponent(peer)+'/messages',undefined,'GET')).messages||[];for(const m of remote){if(!m.ciphertext||!privateKey)continue;try{const clear=sodium.crypto_box_seal_open(unb64(m.ciphertext),unb64(me.publicKey),privateKey);if(clear){const raw=sodium.to_string(clear);saveMessage(peer,{id:m.id,text:raw,mine:m.mine,createdAt:m.createdAt,deliveredAt:m.deliveredAt})}}catch(e){console.warn('History decrypt skipped',e)}}}catch(e){console.warn('History load',e)}render();await sync()}catch(e){showMsg(e.message,true)}};
+$('backChat').onclick=e=>{e.preventDefault();e.stopPropagation();if(callPeer)void endVoiceCall(true);peer=null;activeGroup=null;activeTopic=null;activeTopicCreator=null;groupMembers=[];groupMessages=[];topicMembers=[];topicMessages=[];$('attachMenu').classList.add('hidden');$('plusMenu').setAttribute('aria-expanded','false');$('app').classList.remove('chat-open');$('chatlog').innerHTML='';$('chatlog').classList.add('hidden');$('composer').classList.add('hidden');$('empty').classList.remove('hidden');$('topicAddMembers').classList.add('hidden');if(activeDirectoryTab==='topics')void renderTopics();else if(activeDirectoryTab==='groups')void renderGroups();else void renderConversations();};$('newChat').onclick=()=>{const n=prompt('Sohbet başlatmak istediğin kullanıcı adı:');if(n)void openChat(n)};let userSearchTimer=null,userSearchSeq=0;
+const searchUsers=async()=>{
+ const value=$('findUser').value.trim().replace(/^@/,'').toLowerCase(),box=$('userSuggestions'),seq=++userSearchSeq;
+ box.innerHTML='';
+ if(value.length<2){box.classList.add('hidden');return}
+ try{
+  const data=await api('/users?search='+encodeURIComponent(value),undefined,'GET');
+  if(seq!==userSearchSeq)return;
+  const users=data.users||[];
+  if(!users.length){box.innerHTML='<div style="padding:13px;color:#71807e;font-size:13px">Bu kullanıcı adıyla eşleşen başka kullanıcı bulunamadı.</div>'}
+  else users.forEach(user=>{
+   const button=document.createElement('button');button.type='button';button.className='user-suggestion';button.innerHTML='<b></b><small>Yeni sohbet başlat</small>';button.querySelector('b').textContent='@'+user.username;
+   button.onclick=()=>{box.classList.add('hidden');$('findUser').value='';void openChat(user.username)};
+   box.append(button);
+  });
+  box.classList.remove('hidden');
+ }catch(error){if(seq===userSearchSeq){box.innerHTML='<div style="padding:13px;color:#a12c2c;font-size:13px">'+error.message+'</div>';box.classList.remove('hidden')}}
+};
+$('findUser').addEventListener('input',()=>{clearTimeout(userSearchTimer);userSearchTimer=setTimeout(()=>void searchUsers(),250)});
+$('findUser').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const first=$('userSuggestions').querySelector('button');if(first)first.click();else void openChat(e.target.value)}if(e.key==='Escape')$('userSuggestions').classList.add('hidden')});
+document.addEventListener('click',e=>{if(!e.target.closest('.search'))$('userSuggestions').classList.add('hidden')});let sendingText=false;
+const iconSvg=(path)=>'<svg class="nova-icon-svg" viewBox="0 0 30 30" aria-hidden="true"><path d="'+path+'"/></svg>';
+const setPlusIcon=(open)=>{$('plusMenu').innerHTML=iconSvg(open?'m7 7 16 16M23 7 7 23':'M15 5v20M5 15h20')};
+$('plusMenu').onclick=()=>{const menu=$('attachMenu');const opening=menu.classList.contains('hidden');menu.classList.toggle('hidden');$('plusMenu').setAttribute('aria-expanded',String(opening));setPlusIcon(opening)};
+$('send').onclick=async()=>{
+ const input=$('draft'),text=input.value.trim(),btn=$('send');
+ if(!text||(!peer&&!activeGroup&&!activeTopic)||sendingText)return;
+ sendingText=true;btn.disabled=true;btn.innerHTML=iconSvg('M5 15 25 15M16 6l9 9-9 9');
+ try{
+  if(activeTopic){
+   if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda şifreleme anahtarı açık değil. Yeniden giriş yapın.');
+   if(!topicMembers.length)throw Error('Konu katılımcıları yüklenemedi. Konuyu yeniden açın.');
+   const ciphertexts={};
+   for(const member of topicMembers){
+    if(!member.publicKey)throw Error('@'+member.username+' kullanıcısının şifreleme anahtarı bulunamadı.');
+    ciphertexts[member.id]=b64(sodium.crypto_box_seal(sodium.from_string(text),unb64(member.publicKey)));
+   }
+   const result=await api('/topics/'+activeTopic+'/messages',{ciphertexts});
+   topicMessages.push({id:result.id,text,mine:true,sender:me.username,createdAt:result.createdAt});
+   input.value='';renderTopicMessages();return;
+  }
+  if(activeGroup){
+   if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda şifreleme anahtarı açık değil. Yeniden giriş yapın.');
+   if(!groupMembers.length)throw Error('Grup katılımcıları yüklenemedi. Grubu yeniden açın.');
+   const ciphertexts={};
+   for(const member of groupMembers)ciphertexts[member.id]=b64(sodium.crypto_box_seal(sodium.from_string(text),unb64(member.publicKey)));
+   const result=await api('/groups/'+activeGroup+'/messages',{ciphertexts});
+   groupMessages.push({id:result.id,text,mine:true,sender:me.username,createdAt:result.createdAt});input.value='';renderGroupMessages();return;
+  }
+  if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda güvenli anahtar açık değil. Yeniden giriş yapın.');
+  const u=await api('/users/'+encodeURIComponent(peer),undefined,'GET');
+  if(!u.publicKey)throw Error('Alıcının şifreleme anahtarı bulunamadı.');
+  const recipientKey=unb64(u.publicKey),ownPublicKey=unb64(me.publicKey);
+  if(recipientKey.length!==sodium.crypto_box_PUBLICKEYBYTES||ownPublicKey.length!==sodium.crypto_box_PUBLICKEYBYTES)throw Error('Şifreleme anahtarlarından biri geçersiz.');
+  const plain=sodium.from_string(text),encrypted=sodium.crypto_box_seal(plain,recipientKey),selfEncrypted=sodium.crypto_box_seal(plain,ownPublicKey);
+  const d=await api('/messages',{to:peer,ciphertext:b64(encrypted),senderCiphertext:b64(selfEncrypted)});
+  saveMessage(peer,{id:d.id,text,mine:true,createdAt:d.createdAt});input.value='';showMsg('Mesaj gönderildi.');
+ }catch(e){showMsg('Mesaj gönderilemedi: '+(e?.message||String(e)),true)}
+ finally{sendingText=false;btn.disabled=false;btn.innerHTML=iconSvg('M5 15 25 15M16 6l9 9-9 9')}
+};$('draft').addEventListener('keydown',e=>{if((e.key==='Enter'||e.keyCode===13)&&!e.shiftKey&&!e.isComposing){e.preventDefault();e.stopPropagation();if(!sendingText)$('send').click()}});
+/* legacy pickVideo button removed: video is selected from the + menu */
+const optimizeChatImage=async file=>{
+ try{
+  const source=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Fotoğraf okunamadı.'));reader.onload=()=>resolve(reader.result);reader.readAsDataURL(file)});
+  const image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(Error('Fotoğraf çözümlenemedi.'));img.src=source});
+  const scale=Math.min(1,2560/Math.max(image.width,image.height));
+  const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));
+  canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.88));
+  return blob&&blob.size<file.size?new File([blob],file.name.replace(/\\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'}):file;
+ }catch{return file}
+};
+const compressOversizeVideo=async(file)=>{
+ if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream)throw Error('Bu tarayıcı otomatik video sıkıştırmayı desteklemiyor. 100 MB altında bir video seçin.');
+ const video=document.createElement('video'),sourceUrl=URL.createObjectURL(file);
+ video.muted=true;video.playsInline=true;video.src=sourceUrl;video.preload='auto';
+ await new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(Error('Video açılamadı.'))});
+ const scale=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight));
+ const canvas=document.createElement('canvas');canvas.width=Math.max(2,Math.round(video.videoWidth*scale));canvas.height=Math.max(2,Math.round(video.videoHeight*scale));
+ const ctx=canvas.getContext('2d');const stream=canvas.captureStream(24);
+ let sourceStream=null;try{sourceStream=video.captureStream();for(const track of sourceStream.getAudioTracks())stream.addTrack(track)}catch{}
+ const mime=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+ if(!mime){URL.revokeObjectURL(sourceUrl);throw Error('Tarayıcı desteklenen video sıkıştırma biçimini sunmuyor.')}
+ const chunks=[],recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:1400000,audioBitsPerSecond:96000});
+ const stopped=new Promise((resolve,reject)=>{recorder.ondataavailable=e=>{if(e.data?.size)chunks.push(e.data)};recorder.onerror=()=>reject(Error('Video sıkıştırma başarısız.'));recorder.onstop=resolve});
+ const draw=()=>{if(video.paused||video.ended)return;ctx.drawImage(video,0,0,canvas.width,canvas.height);requestAnimationFrame(draw)};
+ recorder.start(1000);await video.play();draw();
+ await new Promise(resolve=>{video.onended=resolve});
+ recorder.stop();await stopped;stream.getTracks().forEach(t=>t.stop());sourceStream?.getTracks().forEach(t=>t.stop());URL.revokeObjectURL(sourceUrl);
+ const output=new Blob(chunks,{type:mime});
+ if(!output.size||output.size>=file.size)throw Error('Video sıkıştırılamadı. Daha kısa veya daha düşük çözünürlüklü video seçin.');
+ return new File([output],file.name.replace(/\.[^.]+$/,'')+'.webm',{type:'video/webm',lastModified:Date.now()});
+};
+const sendEncryptedMedia=async(file,kind)=>{
+ if(!peer&&!activeGroup&&!activeTopic)throw Error('Önce birebir, grup veya konu sohbeti açın.');
+ if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda şifreleme anahtarı açık değil. Yeniden giriş yapın.');
+ const max=kind==='video'?100*1024*1024:25*1024*1024;
+ if(file.size>max&&kind==='video'){showMsg('Video 100 MB sınırına göre sıkıştırılıyor…');file=await compressOversizeVideo(file)}
+ if(file.size>max)throw Error(kind==='video'?'Sıkıştırma sonrasında video 100 MB sınırını aşıyor.':'Fotoğraf en fazla 25 MB olabilir.');
+ let members=null,peerUser=null,initTarget={};
+ if(activeTopic){members=topicMembers;initTarget={topicId:activeTopic}}
+ else if(activeGroup){members=groupMembers;initTarget={groupId:activeGroup}}
+ else{peerUser=await api('/users/'+encodeURIComponent(peer),undefined,'GET');if(!peerUser.publicKey)throw Error('Alıcının şifreleme anahtarı bulunamadı.');initTarget={to:peer}}
+ if(members&&!members.length)throw Error('Sohbet katılımcıları yüklenemedi. Sohbeti yeniden açın.');
+ const duration=kind==='video'?await new Promise((resolve,reject)=>{const v=document.createElement('video'),url=URL.createObjectURL(file);const done=()=>{v.removeAttribute('src');v.load();URL.revokeObjectURL(url)};v.preload='metadata';v.onloadedmetadata=()=>{const n=v.duration;done();if(Number.isFinite(n)&&n>0)resolve(n);else reject(Error('Video süresi okunamadı.'))};v.onerror=()=>{done();reject(Error('Video dosyası açılamadı.'))};v.src=url}):undefined;
+ const initialized=await api('/media/init',{...initTarget,fileName:file.name,mimeType:file.type||(kind==='video'?'video/webm':'image/jpeg'),mediaType:kind,sizeBytes:file.size,durationSeconds:duration});
+ let completed=false;
+ try{
+  showMsg('Dosya uçtan uca şifreleniyor…');
+  const key=sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES),nonce=sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
+  const encrypted=sodium.crypto_secretbox_easy(new Uint8Array(await file.arrayBuffer()),nonce,key);
+  showMsg('Şifreli dosya yükleniyor…');
+  const upload=await fetch('/api'+initialized.uploadPath,{method:'PUT',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'},body:new Blob([encrypted],{type:'application/octet-stream'})});
+  const uploadResult=await upload.json().catch(()=>({}));
+  if(!upload.ok)throw Error(uploadResult.error||'Dosya yüklenemedi ('+upload.status+').');
+  await api('/media/'+initialized.id+'/complete',{});completed=true;
+  const envelope=JSON.stringify({type:kind,mediaId:initialized.id,name:file.name,mime:file.type||(kind==='video'?'video/webm':'image/jpeg'),size:file.size,key:b64(key),nonce:b64(nonce),duration});
+  const plain=sodium.from_string(envelope);
+  if(activeTopic||activeGroup){
+   const ciphertexts={};
+   for(const member of members){if(!member.publicKey)throw Error('@'+member.username+' kullanıcısının şifreleme anahtarı bulunamadı.');ciphertexts[member.id]=b64(sodium.crypto_box_seal(plain,unb64(member.publicKey)))}
+   const path=activeTopic?'/topics/'+activeTopic+'/messages':'/groups/'+activeGroup+'/messages';
+   const sent=await api(path,{ciphertexts});
+   const item={id:sent.id,text:envelope,mine:true,sender:me.username,createdAt:sent.createdAt};
+   if(activeTopic){topicMessages.push(item);renderTopicMessages()}else{groupMessages.push(item);renderGroupMessages()}
+  }else{
+   const sent=await api('/messages',{to:peer,ciphertext:b64(sodium.crypto_box_seal(plain,unb64(peerUser.publicKey))),senderCiphertext:b64(sodium.crypto_box_seal(plain,unb64(me.publicKey)))});
+   saveMessage(peer,{id:sent.id,text:envelope,mine:true,createdAt:sent.createdAt});
+  }
+  showMsg(kind==='video'?'Video şifrelenerek gönderildi.':'Fotoğraf şifrelenerek gönderildi.');
+ }catch(error){if(!completed)try{await api('/media/'+initialized.id,undefined,'DELETE')}catch{}throw error}
+};
+$('videoFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!file.type.startsWith('video/')&&!/\\.(mp4|mov|m4v|webm|3gp|3gpp)$/i.test(file.name||'')){showMsg('Lütfen video dosyası seçin.',true);return}try{await sendEncryptedMedia(file,'video')}catch(err){showMsg('Video gönderilemedi: '+err.message,true)}};
+$('photoFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!file.type.startsWith('image/')){showMsg('Lütfen fotoğraf seçin.',true);return}try{const optimized=await optimizeChatImage(file);await sendEncryptedMedia(optimized,'image')}catch(err){showMsg('Fotoğraf gönderilemedi: '+err.message,true)}};
+$('plusMenu').onclick=()=>{const menu=$('attachMenu');const opening=menu.classList.contains('hidden');menu.classList.toggle('hidden');$('plusMenu').setAttribute('aria-expanded',String(opening));$('plusMenu').textContent=opening?'×':'＋'};$('attachMenu').onclick=e=>{const b=e.target.closest('button[data-action]');if(!b)return;const a=b.dataset.action;$('attachMenu').classList.add('hidden');$('plusMenu').setAttribute('aria-expanded','false');$('plusMenu').textContent='＋';if(a==='photos')$('photoFile').click();else if(a==='camera')$('cameraFile').click();else if(a==='video')$('videoFile').click();else if(a==='location'){if(!navigator.geolocation){showMsg('Bu tarayıcı konum paylaşımını desteklemiyor.',true);return}b.disabled=true;navigator.geolocation.getCurrentPosition(pos=>{const lat=pos.coords.latitude.toFixed(6),lon=pos.coords.longitude.toFixed(6);$('draft').value='📍 Konumum: https://maps.google.com/?q='+lat+','+lon;b.disabled=false;$('send').click()},err=>{showMsg(err.code===1?'Konum izni verilmedi. Tarayıcı ayarlarından konum izni verin.':'Konum alınamadı. GPS ayarlarını kontrol edin.',true);b.disabled=false},{enableHighAccuracy:true,timeout:15000,maximumAge:0})}else if(a==='document')$('documentFile').click();else if(a==='contact'){const name=prompt('Kişinin adı:');if(!name)return;const phone=prompt('Telefon veya iletişim bilgisi:');if(phone)$('draft').value='👤 Kişi: '+name+' · '+phone;}else if(a==='poll'){const q=prompt('Anket sorusu:');if(!q)return;const opts=prompt('Seçenekleri virgülle ayırarak yazın:');if(opts)$('draft').value='📊 Anket: '+q+'\n'+opts.split(',').map((x,i)=>(i+1)+'. '+x.trim()).join('\n');}else if(a==='event'){const name=prompt('Etkinlik adı:');if(!name)return;const date=prompt('Tarih ve saat:');if(date)$('draft').value='📅 Etkinlik: '+name+' · '+date;}};$('cameraFile').onchange=e=>{const f=e.target.files?.[0];if(f){const dt=new DataTransfer();dt.items.add(f);$('photoFile').files=dt.files;$('photoFile').dispatchEvent(new Event('change'))}e.target.value=''};$('documentFile').onchange=async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!peer){showMsg('Önce bir sohbet açın.',true);return}if(!privateKey){showMsg('Bu cihazda şifreleme anahtarı açık değil. Önce kurtarma anahtarıyla hesabınızı kurtarın.',true);return}if(file.size>6*1024*1024){showMsg('Belge en fazla 6 MB olabilir.',true);return}try{showMsg('Belge şifreleniyor…');const u=await api('/users/'+encodeURIComponent(peer),undefined,'GET');const data=await new Promise((resolve,reject)=>{const fr=new FileReader();fr.onerror=()=>reject(Error('Dosya okunamadı.'));fr.onload=()=>resolve(fr.result);fr.readAsDataURL(file)});const env=JSON.stringify({type:'document',name:file.name,mime:file.type||'application/octet-stream',data});const plain=sodium.from_string(env);const enc=sodium.crypto_box_seal(plain,unb64(u.publicKey));if(!privateKey||privateKey.length!==sodium.crypto_box_SECRETKEYBYTES)throw Error('Bu cihazda özel anahtar açık değil. Kurtarma anahtarıyla hesabınızı kurtarın.');const ownKey=unb64(me.publicKey);if(ownKey.length!==sodium.crypto_box_PUBLICKEYBYTES)throw Error('Gönderici açık anahtarı geçersiz. Yeniden giriş yapın.');const selfEncrypted=sodium.crypto_box_seal(plain,ownKey);const d=await api('/messages',{to:peer,ciphertext:b64(enc),senderCiphertext:b64(selfEncrypted)});saveMessage(peer,{id:d.id,text:env,mine:true,createdAt:d.createdAt});showMsg('Belge şifrelenerek gönderildi.')}catch(err){showMsg('Belge gönderilemedi: '+err.message,true)}};const sendTopicAttachment=async(file,kind)=>sendEncryptedMedia(file,kind);
 const wrapTopicFilePicker=(id,kind,original)=>{
  $(id).onchange=async e=>{
   const file=e.target.files?.[0];if(!file)return;
