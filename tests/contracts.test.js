@@ -58,3 +58,32 @@ test('websocket signaling requires a valid authenticated session', () => {
   assert.match(server, /SELECT user_id FROM sessions WHERE token_hash=\$1 AND expires_at>now\(\)/);
   assert.match(server, /\['offer','answer','ice','hangup','decline','busy'\]/);
 });
+
+test('group and topic media use shared object storage with per-member access control', () => {
+  assert.match(server, /CREATE TABLE IF NOT EXISTS media_attachment_recipients/);
+  assert.match(server, /groupId: z\.string\(\)\.uuid\(\)\.optional\(\)/);
+  assert.match(server, /topicId: z\.string\(\)\.uuid\(\)\.optional\(\)/);
+  assert.match(server, /FROM media_attachment_recipients mar WHERE mar\.media_id=ma\.id AND mar\.user_id=\$2/);
+  assert.match(client, /initTarget=\{groupId:activeGroup\}/);
+  assert.match(client, /initTarget=\{topicId:activeTopic\}/);
+  assert.match(client, /\/groups\/['\+]\+activeGroup\+['\+]\/messages/);
+  assert.match(client, /\/topics\/['\+]\+activeTopic\+['\+]\/messages/);
+});
+
+test('web client can transcode oversized video before enforcing the 100 MB cap', () => {
+  assert.match(client, /const compressOversizeVideo=async\(file\)=>/);
+  assert.match(client, /new MediaRecorder\(stream/);
+  assert.match(client, /file=await compressOversizeVideo\(file\)/);
+});
+
+test('Expo mobile app selects, encrypts, uploads, downloads and decrypts media', () => {
+  const mobile = readFileSync(new URL('../mobile/app/index.tsx', import.meta.url), 'utf8');
+  const packageJson = JSON.parse(readFileSync(new URL('../mobile/package.json', import.meta.url), 'utf8'));
+  assert.match(mobile, /launchImageLibraryAsync/);
+  assert.match(mobile, /crypto_secretbox_easy\(sourceBytes/);
+  assert.match(mobile, /FileSystem\.uploadAsync/);
+  assert.match(mobile, /FileSystem\.downloadAsync/);
+  assert.match(mobile, /crypto_secretbox_open_easy\(encrypted/);
+  assert.ok(packageJson.dependencies['expo-image-picker']);
+  assert.ok(packageJson.dependencies['expo-video']);
+});
