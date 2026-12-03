@@ -28,19 +28,5 @@
       "distribution": "store",
       "autoIncrement": true
     }
-  },
-  "submit": {
-    "testflight": {
-      "ios": {
-        "ascAppId": "",
-        "appleTeamId": ""
-      }
-    },
-    "production": {
-      "ios": {
-        "ascAppId": "",
-        "appleTeamId": ""
-      }
-    }
   }
 }
