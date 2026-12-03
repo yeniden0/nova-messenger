@@ -133,6 +133,12 @@ async function init() {
     );
     ALTER TABLE media_attachments ALTER COLUMN recipient_id DROP NOT NULL;
     ALTER TABLE media_attachments ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT false;
+    CREATE TABLE IF NOT EXISTS media_attachment_recipients (
+      media_id UUID NOT NULL REFERENCES media_attachments(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY(media_id,user_id)
+    );
+    CREATE INDEX IF NOT EXISTS media_attachment_recipients_user_idx ON media_attachment_recipients(user_id,media_id);
     CREATE INDEX IF NOT EXISTS media_attachments_recipient_idx ON media_attachments(recipient_id,created_at);
     CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
     CREATE TABLE IF NOT EXISTS chat_groups (
@@ -345,6 +351,8 @@ app.get('/api/users/:username', auth, asyncRoute(async (req, res) => {
 app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
   const data = z.object({
     to: usernameSchema.optional(),
+    groupId: z.string().uuid().optional(),
+    topicId: z.string().uuid().optional(),
     purpose: z.enum(['chat','discover']).default('chat'),
     fileName: z.string().trim().min(1).max(255),
     mimeType: z.string().min(3).max(120),
@@ -358,20 +366,40 @@ app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
     ? /^video\/(mp4|quicktime|webm|3gpp|x-m4v)$/i
     : /^image\/(jpeg|png|webp|heic|heif|avif)$/i;
   if (!allowedMime.test(data.mimeType)) return res.status(400).json({ error: 'Desteklenmeyen medya biçimi.' });
-  let recipientId=null;
-  if(data.purpose==='chat'){
-    if(!data.to)return res.status(400).json({error:'Alıcı kullanıcı adı gerekli.'});
-    const recipient=await db.query('SELECT id FROM users WHERE username=$1',[data.to.toLowerCase()]);
-    if(!recipient.rowCount)return res.status(404).json({error:'Alıcı bulunamadı.'});
-    if(recipient.rows[0].id===req.user.id)return res.status(400).json({error:'Kendinize medya gönderemezsiniz.'});
-    recipientId=recipient.rows[0].id;
-  }else if(data.to)return res.status(400).json({error:'Keşfet paylaşımında alıcı belirtilmez.'});
+  if (data.purpose === 'discover' && (data.to || data.groupId || data.topicId)) return res.status(400).json({error:'Keşfet paylaşımında sohbet hedefi belirtilmez.'});
+  if (data.purpose === 'chat' && [data.to, data.groupId, data.topicId].filter(Boolean).length !== 1) return res.status(400).json({error:'Bir sohbet alıcısı, grup veya konu belirtilmeli.'});
+  let recipientIds = [];
+  let recipientId = null;
+  if (data.to) {
+    const recipient = await db.query('SELECT id FROM users WHERE username=$1',[data.to.toLowerCase()]);
+    if (!recipient.rowCount) return res.status(404).json({error:'Alıcı bulunamadı.'});
+    if (recipient.rows[0].id === req.user.id) return res.status(400).json({error:'Kendinize medya gönderemezsiniz.'});
+    recipientId = recipient.rows[0].id;
+    recipientIds = [recipientId];
+  } else if (data.groupId) {
+    const membership = await db.query('SELECT user_id FROM group_members WHERE group_id=$1',[data.groupId]);
+    if (!membership.rowCount || !membership.rows.some(x=>x.user_id===req.user.id)) return res.status(403).json({error:'Bu grubun üyesi değilsiniz.'});
+    recipientIds = membership.rows.map(x=>x.user_id).filter(x=>x!==req.user.id);
+  } else if (data.topicId) {
+    const membership = await db.query('SELECT user_id FROM topic_members WHERE topic_id=$1',[data.topicId]);
+    if (!membership.rowCount || !membership.rows.some(x=>x.user_id===req.user.id)) return res.status(403).json({error:'Bu konunun katılımcısı değilsiniz.'});
+    recipientIds = membership.rows.map(x=>x.user_id).filter(x=>x!==req.user.id);
+  }
   const id = randomUUID();
   const objectKey = 'media/' + id + '.bin';
-  await db.query(
-    'INSERT INTO media_attachments(id,sender_id,recipient_id,is_public,object_key,file_name,mime_type,media_type,size_bytes,duration_seconds) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
-    [id,req.user.id,recipientId,data.purpose==='discover',objectKey,data.fileName,data.mimeType,data.mediaType,data.sizeBytes,data.durationSeconds || null]
-  );
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'INSERT INTO media_attachments(id,sender_id,recipient_id,is_public,object_key,file_name,mime_type,media_type,size_bytes,duration_seconds) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+      [id,req.user.id,recipientId,data.purpose==='discover',objectKey,data.fileName,data.mimeType,data.mediaType,data.sizeBytes,data.durationSeconds || null]
+    );
+    if (recipientIds.length) {
+      for (const userId of recipientIds) await client.query('INSERT INTO media_attachment_recipients(media_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,userId]);
+    }
+    await client.query('COMMIT');
+  } catch(error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
   res.status(201).json({ id, uploadPath: '/media/' + id + '/content', objectKey });
 }));
 app.put('/api/media/:id/content', auth, express.raw({ type:'application/octet-stream', limit:'105mb' }), asyncRoute(async(req,res) => {
@@ -392,11 +420,13 @@ app.post('/api/media/:id/complete', auth, asyncRoute(async (req,res) => {
   res.json({ok:true});
 }));
 app.get('/api/media/:id', auth, asyncRoute(async (req,res) => {
-  const q = await db.query(
-    'SELECT object_key,file_name AS "fileName",mime_type AS "mimeType",media_type AS "mediaType",size_bytes AS "sizeBytes",duration_seconds AS "durationSeconds" FROM media_attachments WHERE id=$1 AND (sender_id=$2 OR recipient_id=$2 OR is_public=true) AND completed_at IS NOT NULL',
+  const q=await db.query(
+    `SELECT ma.object_key,ma.file_name AS "fileName",ma.mime_type AS "mimeType",ma.media_type AS "mediaType",ma.size_bytes AS "sizeBytes",ma.duration_seconds AS "durationSeconds"
+     FROM media_attachments ma
+     WHERE ma.id=$1 AND (ma.sender_id=$2 OR ma.recipient_id=$2 OR ma.is_public=true OR EXISTS(SELECT 1 FROM media_attachment_recipients mar WHERE mar.media_id=ma.id AND mar.user_id=$2)) AND ma.completed_at IS NOT NULL`,
     [req.params.id,req.user.id]
   );
-  if (!q.rowCount) return res.status(404).json({error:'Medya bulunamadı veya henüz hazır değil.'});
+  if(!q.rowCount)return res.status(404).json({error:'Medya bulunamadı veya henüz hazır değil.'});
   const item=q.rows[0];
   res.json({...item,downloadUrl:presignMediaUrl('GET',item.object_key,900)});
 }));
