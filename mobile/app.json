@@ -8,7 +8,14 @@
     "userInterfaceStyle": "light",
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NOVA sohbetlerinde fotoğraf ve video göndermek için galeri erişimi gerekir.",
+          "cameraPermission": "NOVA ile fotoğraf çekmek için kamera erişimi gerekir."
+        }
+      ]
     ],
     "ios": {
       "bundleIdentifier": "com.nova.messenger",
