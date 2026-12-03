@@ -15,7 +15,8 @@
           "photosPermission": "NOVA sohbetlerinde fotoğraf ve video göndermek için galeri erişimi gerekir.",
           "cameraPermission": "NOVA ile fotoğraf çekmek için kamera erişimi gerekir."
         }
-      ]
+      ],
+      "react-native-compressor"
     ],
     "ios": {
       "bundleIdentifier": "com.nova.messenger",
