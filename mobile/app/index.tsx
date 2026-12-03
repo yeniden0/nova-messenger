@@ -760,14 +760,20 @@ export default function Home() {
             style={s.chat}
             contentContainerStyle={{ paddingBottom: 12 }}
           >
-            {messages.map(item => (
-              <View
-                key={item.id}
-                style={[s.bubble, item.mine ? s.mine : s.theirs]}
-              >
-                <Text style={s.messageText}>{item.text}</Text>
-              </View>
-            ))}
+            {messages.map(item => {
+              let payload: any = null;
+              try { payload = JSON.parse(item.text); } catch {}
+              const uri = mediaUris[item.id];
+              return (
+                <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}>
+                  {payload?.mediaId && payload.type === 'image' && uri
+                    ? <Image source={{ uri }} style={{ width: 250, height: 220, borderRadius: 12 }} resizeMode="contain" />
+                    : payload?.mediaId && payload.type === 'video' && uri
+                      ? <NativeVideo uri={uri} />
+                      : <Text style={s.messageText}>{payload?.mediaId ? (payload.type === 'video' ? '🎬 Video indiriliyor…' : '🖼 Fotoğraf indiriliyor…') : item.text}</Text>}
+                </View>
+              );
+            })}
           </ScrollView>
 
           <View style={s.sendRow}>
