@@ -523,6 +523,25 @@ button.primary,#loginBtn,#registerBtn,#recoverBtn{background:#38586b!important;c
  .layout.chat-open .composer-row textarea{height:48px;min-height:48px}
  .layout.chat-open #attachMenu{left:10px;right:10px}
 }
+
+/* Directory navigation: four compact tabs in one row, search directly below */
+.nova-directory{display:flex;flex-direction:column}
+.nova-directory-tabs{order:1;display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:6px!important;padding:10px 12px 6px!important;position:relative!important;top:auto!important}
+.nova-directory-tabs button{min-width:0!important;width:100%!important;padding:9px 3px!important;font-size:clamp(11px,2.8vw,14px)!important;line-height:1.15!important;white-space:nowrap!important;border-radius:12px!important}
+.nova-directory-search{order:2;padding:6px 12px 12px!important}
+.nova-directory-search input{width:100%!important;min-height:48px!important;border:0!important;border-radius:15px!important;background:#f4f6f8!important;padding:12px 16px!important;font-size:15px!important}
+.nova-directory-panel{order:3;min-width:0}
+@media(max-width:720px){
+ .nova-directory-tabs{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:5px!important;padding:10px 10px 5px!important}
+ .nova-directory-tabs button{padding:9px 2px!important;font-size:12px!important;letter-spacing:-.2px}
+ .nova-directory-search{padding:5px 12px 12px!important}
+ .nova-directory-search input{min-height:48px!important;font-size:15px!important}
+}
+@media(max-width:360px){
+ .nova-directory-tabs{gap:4px!important;padding-left:8px!important;padding-right:8px!important}
+ .nova-directory-tabs button{font-size:11px!important;padding-left:1px!important;padding-right:1px!important}
+}
+
 </style></head>
 <body><main class="shell"><header class="top"><div><div class="brand">NOVA</div><div class="sub">Bağımsız mesajlaşma</div></div><div id="topRight" class="sub">Telefon numarası yok · E-posta yok</div></header>
 <section id="auth" class="auth"><h1>Mesajlaşmaya başla</h1><div class="muted">Kullanıcı adınla bağlan. Telefon numarası veya e-posta gerekmez.</div><div class="tabs"><button id="tabLogin" class="active">Giriş yap</button><button id="tabRegister">Hesap oluştur</button><button id="tabRecover">Kurtarma</button></div>
