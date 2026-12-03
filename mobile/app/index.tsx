@@ -3,6 +3,7 @@ import { Alert, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, Sc
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import sodium from 'libsodium-wrappers';
+import Svg, { Path, Rect } from 'react-native-svg';
 
 const API = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/$/, '');
 const APP_LINK_BASE = (process.env.EXPO_PUBLIC_APP_LINK_BASE || API).replace(/\/$/, '');
@@ -654,7 +655,9 @@ export default function Home() {
                 accessibilityLabel="Sesli arama"
                 disabled
               >
-                <Text style={s.callIcon}>☎</Text>
+                <Svg width={30} height={30} viewBox="0 0 30 30" fill="none">
+                  <Path d="M8.05 4.75 11.1 4.2c.72-.13 1.42.3 1.63 1l1.28 4.2c.18.6-.05 1.24-.56 1.58l-1.92 1.28a16.4 16.4 0 0 0 7.43 7.43l1.28-1.92c.34-.51.98-.74 1.58-.56l4.2 1.28c.7.21 1.13.91 1 1.63l-.55 3.05c-.13.72-.76 1.24-1.49 1.24C12.08 24.43 5.57 17.92 5.57 10.1c0-.73.52-1.36 1.24-1.49Z" stroke="#263746" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+                </Svg>
               </Pressable>
               <Pressable
                 style={s.iconButton}
@@ -662,7 +665,10 @@ export default function Home() {
                 accessibilityLabel="Görüntülü arama"
                 disabled
               >
-                <Text style={s.videoIcon}>📹</Text>
+                <Svg width={30} height={30} viewBox="0 0 30 30" fill="none">
+                  <Rect x={3.8} y={7.2} width={16.2} height={15.6} rx={3.1} stroke="#263746" strokeWidth={1.8} />
+                  <Path d="m20 12.1 6.2-3.8v14.4L20 18.9V12.1Z" stroke="#263746" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+                </Svg>
               </Pressable>
             </View>
           </View>
@@ -831,22 +837,12 @@ const s = StyleSheet.create({
     gap: 8
   },
   iconButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: '#EDF2F4',
+    width: 58,
+    height: 58,
+    borderRadius: 20,
+    backgroundColor: '#EEF2F4',
     alignItems: 'center',
     justifyContent: 'center'
-  },
-  callIcon: {
-    color: '#34495A',
-    fontSize: 23,
-    fontWeight: '700'
-  },
-  videoIcon: {
-    color: '#34495A',
-    fontSize: 20,
-    fontWeight: '700'
   },
   chat: {
     flex: 1,
