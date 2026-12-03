@@ -382,6 +382,40 @@ html,body{background:#fff;color:var(--nova-ink)}
 .nova-empty-icon{width:58px;height:58px;border-radius:18px;background:#eef2f4;display:grid;place-items:center;margin:0 auto 12px}
 .nova-empty-icon .nova-icon-svg{width:30px;height:30px}
 @media(max-width:720px){.nova-icon-button{width:58px!important;height:58px!important;min-width:58px!important;border-radius:18px!important}.chathead>div:last-child{gap:7px!important}#attachMenu{gap:8px}}
+
+/* NOVA reference screens — primary CTA, sign-in, recovery, chats and conversation */
+:root{--nova-brand:#38586b;--nova-ink:#263746;--nova-muted:#718b98;--nova-page:#f7f8fa;--nova-soft:#eaf0f2;--nova-line:#e1e7eb}
+button.primary,#loginBtn,#registerBtn,#recoverBtn{background:#38586b!important;color:#fff!important;border:0!important;border-radius:18px!important;min-height:82px!important;padding:20px 24px!important;font-size:17px!important;font-weight:700!important;box-shadow:none!important}
+#auth{width:min(100% - 36px,560px);margin:clamp(28px,8vh,110px) auto 40px!important;padding:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:transparent!important}
+#auth h1{font-size:clamp(30px,5vw,42px)!important;line-height:1.2!important;font-weight:800!important;letter-spacing:-.8px!important;color:#263746!important;margin:0 0 12px!important}
+#auth>.muted{font-size:16px!important;line-height:1.55!important;color:#718b98!important;margin-bottom:38px!important}
+#auth .tabs{margin:0 0 24px!important;background:#eef2f4!important;border-radius:14px!important;padding:4px!important}
+#auth .tabs button{border-radius:11px!important;min-height:42px!important;font-size:14px!important}
+#auth label{display:block!important;color:#718b98!important;font-size:14px!important;font-weight:600!important;margin:18px 0 8px!important}
+#auth input{width:100%!important;min-height:58px!important;padding:15px 17px!important;border:1px solid #dfe6e9!important;border-radius:14px!important;background:#fff!important;color:#263746!important;font-size:16px!important;box-sizing:border-box!important}
+#auth .notice{background:#eaf0f2!important;border:0!important;border-radius:14px!important;padding:15px!important;color:#263746!important}
+#auth .primary{width:100%!important;margin-top:24px!important}
+.layout .top,.layout .side,.layout .chat{background:#fff!important}
+.layout .side{border-right:1px solid #e4e9ee!important}
+.layout .profile{background:#fff!important;border-bottom:1px solid #e4e9ee!important}
+.layout .search input{min-height:52px!important;background:#f4f6f8!important;border:0!important;border-radius:16px!important;padding:14px 17px!important}
+.layout .conv{padding:17px 16px!important;border-bottom:1px solid #e4e9ee!important}
+.layout .chathead{min-height:94px!important;background:#fff!important;border-bottom:1px solid #e4e9ee!important}
+.layout .chatlog{background:#fff!important;padding:22px 26px!important}
+.layout .bubble{max-width:78%!important;padding:14px 17px!important;border:0!important;border-radius:22px!important;background:#f4f6f8!important;color:#263746!important;box-shadow:none!important;font-size:16px!important}
+.layout .bubble.mine{background:#eaf0f2!important}
+.layout .composer{background:#fff!important;border-top:0!important;padding:12px 20px max(14px,env(safe-area-inset-bottom))!important}
+.layout .composer-row textarea{min-height:58px!important;border:0!important;border-radius:30px!important;background:#f4f6f8!important;padding:16px 20px!important;font-size:16px!important;box-shadow:none!important}
+.layout .composer-row #send,.layout .send-fallback{width:58px!important;min-width:58px!important;height:58px!important;border-radius:50%!important;background:#38586b!important;font-size:0!important;padding:0!important}
+.layout .plus-btn{width:58px!important;min-width:58px!important;height:58px!important;border-radius:50%!important;background:transparent!important;color:#38586b!important}
+@media(max-width:720px){
+ #auth{width:auto;margin:8vh 28px 24px!important}
+ #auth h1{font-size:34px!important}
+ .layout .chathead{min-height:82px!important}
+ .layout .chatlog{padding:14px 12px!important}
+ .layout .bubble{max-width:88%!important;padding:12px 15px!important}
+ .layout .composer{padding:10px 12px max(12px,env(safe-area-inset-bottom))!important}
+}
 </style></head>
 <body><main class="shell"><header class="top"><div><div class="brand">NOVA</div><div class="sub">Bağımsız mesajlaşma</div></div><div id="topRight" class="sub">Telefon numarası yok · E-posta yok</div></header>
 <section id="auth" class="auth"><h1>Mesajlaşmaya başla</h1><div class="muted">Kullanıcı adınla bağlan. Telefon numarası veya e-posta gerekmez.</div><div class="tabs"><button id="tabLogin" class="active">Giriş yap</button><button id="tabRegister">Hesap oluştur</button><button id="tabRecover">Kurtarma</button></div>
