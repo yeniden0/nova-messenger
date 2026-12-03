@@ -105,7 +105,8 @@ export default function Home() {
   const sendMedia = async (kind: 'image' | 'video') => {
     const currentPeer = peerRef.current;
     const current = meRef.current;
-    const active = roomRef.current;\n    if ((!currentPeer && !active) || !current) { Alert.alert('NOVA', 'Önce bir sohbet açın.'); return; }
+    const active = roomRef.current;
+    if ((!currentPeer && !active) || !current) { Alert.alert('NOVA', 'Önce bir sohbet açın.'); return; }
     if (mediaBusy) return;
     setMediaBusy(true);
     try {
