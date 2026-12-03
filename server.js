@@ -454,6 +454,24 @@ app.get('/api/topics/:id/members', auth, asyncRoute(async(req,res)=>{
  const q=await db.query('SELECT u.id,u.username,u.public_key AS "publicKey" FROM topic_members tm JOIN users u ON u.id=tm.user_id WHERE tm.topic_id=$1 ORDER BY tm.joined_at',[req.params.id]);
  res.json({members:q.rows});
 }));
+app.post('/api/topics/:id/members', auth, asyncRoute(async(req,res)=>{
+ const data=z.object({members:z.array(usernameSchema).min(1).max(99)}).parse(req.body);
+ const topic=await db.query('SELECT created_by FROM topics WHERE id=$1',[req.params.id]);
+ if(!topic.rowCount)return res.status(404).json({error:'Konu bulunamadı.'});
+ if(topic.rows[0].created_by!==req.user.id)return res.status(403).json({error:'Konuya yalnızca konuyu oluşturan kişi katılımcı ekleyebilir.'});
+ const names=[...new Set(data.members.map(x=>x.toLowerCase()).filter(x=>x!==req.user.username))];
+ if(!names.length)return res.status(400).json({error:'Eklenecek yeni kullanıcı adı girin.'});
+ const found=await db.query('SELECT id,username,public_key AS "publicKey" FROM users WHERE username=ANY($1::text[])',[names]);
+ if(found.rowCount!==names.length)return res.status(400).json({error:'Katılımcılardan biri bulunamadı.'});
+ const client=await db.connect();
+ try{
+  await client.query('BEGIN');
+  for(const member of found.rows)await client.query('INSERT INTO topic_members(topic_id,user_id) VALUES($1,$2) ON CONFLICT(topic_id,user_id) DO NOTHING',[req.params.id,member.id]);
+  await client.query('COMMIT');
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+ const members=await db.query('SELECT u.id,u.username,u.public_key AS "publicKey" FROM topic_members tm JOIN users u ON u.id=tm.user_id WHERE tm.topic_id=$1 ORDER BY tm.joined_at',[req.params.id]);
+ res.status(201).json({members:members.rows,added:found.rows.map(x=>x.username)});
+}));
 app.get('/api/topics/:id/messages', auth, asyncRoute(async(req,res)=>{
  const membership=await db.query('SELECT 1 FROM topic_members WHERE topic_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
  if(!membership.rowCount)return res.status(404).json({error:'Konu bulunamadı.'});
