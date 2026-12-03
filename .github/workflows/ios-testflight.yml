@@ -25,14 +25,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mobile/package-lock.json
+          cache-dependency-path: mobile/package.json
 
       - name: Install EAS CLI
         run: npm install --global eas-cli
 
       - name: Install mobile dependencies
         working-directory: mobile
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Validate Expo project
         working-directory: mobile
