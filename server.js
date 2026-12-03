@@ -104,6 +104,26 @@ async function init() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS group_messages_created_idx ON group_messages(group_id,created_at);
+    CREATE TABLE IF NOT EXISTS topics (
+      id UUID PRIMARY KEY,
+      title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+      created_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS topic_members (
+      topic_id UUID NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (topic_id,user_id)
+    );
+    CREATE TABLE IF NOT EXISTS topic_messages (
+      id UUID PRIMARY KEY,
+      topic_id UUID NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+      sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ciphertexts JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS topic_messages_created_idx ON topic_messages(topic_id,created_at);
     CREATE TABLE IF NOT EXISTS statuses (
       id UUID PRIMARY KEY,
       owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -376,6 +396,57 @@ app.post('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
   }
   res.status(201).json({id,createdAt:saved.rows[0].created_at});
 }));
+// Topic-based conversations: each topic is a named case/event with its own E2E-encrypted thread.
+app.get('/api/topics', auth, asyncRoute(async (req,res)=>{
+ const q=await db.query(
+  `SELECT t.id,t.title,t.created_at AS "createdAt",u.username AS "createdBy",
+   (SELECT count(*)::int FROM topic_members tm2 WHERE tm2.topic_id=t.id) AS "memberCount"
+   FROM topics t JOIN topic_members tm ON tm.topic_id=t.id JOIN users u ON u.id=t.created_by
+   WHERE tm.user_id=$1 ORDER BY t.title COLLATE "C" ASC`,[req.user.id]);
+ res.json({topics:q.rows});
+}));
+app.post('/api/topics', auth, asyncRoute(async (req,res)=>{
+ const data=z.object({title:z.string().trim().min(1).max(120),members:z.array(usernameSchema).max(99).default([])}).parse(req.body);
+ const names=[...new Set([req.user.username,...data.members.map(x=>x.toLowerCase())])];
+ const found=await db.query('SELECT id,username FROM users WHERE username=ANY($1::text[])',[names]);
+ if(found.rowCount!==names.length)return res.status(400).json({error:'Katılımcılardan biri bulunamadı.'});
+ const id=randomUUID(),client=await db.connect();
+ try{
+  await client.query('BEGIN');
+  await client.query('INSERT INTO topics(id,title,created_by) VALUES($1,$2,$3)',[id,data.title,req.user.id]);
+  for(const member of found.rows)await client.query('INSERT INTO topic_members(topic_id,user_id) VALUES($1,$2)',[id,member.id]);
+  await client.query('COMMIT');
+ }catch(error){await client.query('ROLLBACK');throw error}finally{client.release()}
+ res.status(201).json({id,title:data.title,members:found.rows.map(x=>x.username)});
+}));
+app.get('/api/topics/:id/members', auth, asyncRoute(async(req,res)=>{
+ const membership=await db.query('SELECT 1 FROM topic_members WHERE topic_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
+ if(!membership.rowCount)return res.status(404).json({error:'Konu bulunamadı.'});
+ const q=await db.query('SELECT u.id,u.username,u.public_key AS "publicKey" FROM topic_members tm JOIN users u ON u.id=tm.user_id WHERE tm.topic_id=$1 ORDER BY tm.joined_at',[req.params.id]);
+ res.json({members:q.rows});
+}));
+app.get('/api/topics/:id/messages', auth, asyncRoute(async(req,res)=>{
+ const membership=await db.query('SELECT 1 FROM topic_members WHERE topic_id=$1 AND user_id=$2',[req.params.id,req.user.id]);
+ if(!membership.rowCount)return res.status(404).json({error:'Konu bulunamadı.'});
+ const q=await db.query(
+  `SELECT tm.id,u.username AS sender,tm.ciphertexts->>$2 AS ciphertext,tm.created_at AS "createdAt"
+   FROM topic_messages tm JOIN users u ON u.id=tm.sender_id
+   WHERE tm.topic_id=$1 AND tm.ciphertexts ? $2 ORDER BY tm.created_at DESC LIMIT 300`,
+  [req.params.id,req.user.id]);
+ res.json({messages:q.rows.reverse()});
+}));
+app.post('/api/topics/:id/messages', auth, asyncRoute(async(req,res)=>{
+ const data=z.object({ciphertexts:z.record(z.string().min(20).max(13000000))}).parse(req.body);
+ const members=await db.query('SELECT user_id FROM topic_members WHERE topic_id=$1',[req.params.id]);
+ if(!members.rowCount)return res.status(404).json({error:'Konu bulunamadı.'});
+ if(!members.rows.some(x=>x.user_id===req.user.id))return res.status(403).json({error:'Bu konunun katılımcısı değilsiniz.'});
+ const allowed=new Set(members.rows.map(x=>x.user_id));
+ if(Object.keys(data.ciphertexts).length!==allowed.size||Object.keys(data.ciphertexts).some(x=>!allowed.has(x)))return res.status(400).json({error:'Her katılımcı için ayrı şifreli mesaj gerekli.'});
+ const id=randomUUID();
+ const saved=await db.query('INSERT INTO topic_messages(id,topic_id,sender_id,ciphertexts) VALUES($1,$2,$3,$4::jsonb) RETURNING created_at',[id,req.params.id,req.user.id,JSON.stringify(data.ciphertexts)]);
+ res.status(201).json({id,createdAt:saved.rows[0].created_at});
+}));
+
 app.get('/api/statuses', auth, asyncRoute(async (req, res) => {
   await db.query('DELETE FROM statuses WHERE expires_at<=now()');
   const q=await db.query(
