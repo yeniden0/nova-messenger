@@ -255,7 +255,9 @@ export default function Home() {
   };
 
   const loadHistory = async (other: string) => {
-    const history = await readHistory(other);\n    setMessages(history);\n    for (const item of history) void loadNativeMedia(item);
+    const history = await readHistory(other);
+    setMessages(history);
+    for (const item of history) void loadNativeMedia(item);
   };
 
   const saveMessage = async (other: string, item: ChatMessage) => {
@@ -269,7 +271,8 @@ export default function Home() {
       const latest = list.slice(-5000);
       await writeHistory(other, latest);
 
-      if (peerRef.current?.username === other) setMessages(latest);\n      void loadNativeMedia(item);
+      if (peerRef.current?.username === other) setMessages(latest);
+      void loadNativeMedia(item);
     }
   };
 
