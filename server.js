@@ -538,7 +538,7 @@ app.post('/api/discover/posts', auth, asyncRoute(async(req,res)=>{
   mediaData:z.string().min(100).max(8_500_000),
   mediaType:z.enum(['image','video'])
  }).parse(req.body);
- const match=data.mediaData.match(/^data:(image\\/(?:jpeg|png|webp|gif)|video\\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/=]+)$/);
+ const match=data.mediaData.match(/^data:(image\/(?:jpeg|png|webp|gif)|video\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/=]+)$/);
  if(!match)return res.status(400).json({error:'Yalnızca JPEG, PNG, WEBP, GIF, MP4, WEBM veya MOV yüklenebilir.'});
  if(Buffer.byteLength(match[2],'base64')>6*1024*1024)return res.status(413).json({error:'Paylaşım dosyası en fazla 6 MB olabilir.'});
  if((data.mediaType==='image')!==match[1].startsWith('image/'))return res.status(400).json({error:'Dosya türü ile medya türü uyuşmuyor.'});
