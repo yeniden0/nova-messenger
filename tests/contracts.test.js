@@ -60,12 +60,12 @@ test('websocket signaling requires a valid authenticated session', () => {
 });
 
 test('group and topic media use shared object storage with per-member access control', () => {
-  assert.match(server, /CREATE TABLE IF NOT EXISTS media_attachment_recipients/);
-  assert.match(server, /groupId: z\\.string\\(\\)\\.uuid\\(\\)\\.optional\\(\\)/);
-  assert.match(server, /topicId: z\\.string\\(\\)\\.uuid\\(\\)\\.optional\\(\\)/);
-  assert.match(server, /FROM media_attachment_recipients mar WHERE mar\\.media_id=ma\\.id AND mar\\.user_id=\\$2/);
-  assert.match(client, /initTarget=\\{groupId:activeGroup\\}/);
-  assert.match(client, /initTarget=\\{topicId:activeTopic\\}/);
+  assert.ok(server.includes('CREATE TABLE IF NOT EXISTS media_attachment_recipients'));
+  assert.ok(server.includes('groupId: z.string().uuid().optional()'));
+  assert.ok(server.includes('topicId: z.string().uuid().optional()'));
+  assert.ok(server.includes('FROM media_attachment_recipients mar WHERE mar.media_id=ma.id AND mar.user_id=$2'));
+  assert.ok(client.includes('initTarget={groupId:activeGroup}'));
+  assert.ok(client.includes('initTarget={topicId:activeTopic}'));
   assert.ok(client.includes("'/groups/'+activeGroup+'/messages'"));
   assert.ok(client.includes("'/topics/'+activeTopic+'/messages'"));
 });
