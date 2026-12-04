@@ -43,13 +43,13 @@ jobs:
       - name: Normalize Expo token
         shell: bash
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_TOKEN: ${{ secrets.TOKENNOVA }}
         run: |
           # Remove accidental line breaks and surrounding whitespace from the copied secret.
           EXPO_TOKEN="$(printf '%s' "$EXPO_TOKEN" | tr -d '\r\n')"
           EXPO_TOKEN="$(printf '%s' "$EXPO_TOKEN" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           if [ -z "$EXPO_TOKEN" ]; then
-            echo "::error::EXPO_TOKEN is empty. Recreate the Expo access token and update the GitHub Actions secret."
+            echo "::error::TOKENNOVA is empty. Update the GitHub Actions secret with the Expo access token value."
             exit 1
           fi
           printf 'EXPO_TOKEN=%s\n' "$EXPO_TOKEN" >> "$GITHUB_ENV"
