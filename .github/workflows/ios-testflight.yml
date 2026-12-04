@@ -58,6 +58,10 @@ jobs:
         working-directory: mobile
         run: eas whoami
 
+      - name: Initialize or link EAS project
+        working-directory: mobile
+        run: eas init --account mesutmfs-team --force --non-interactive
+
       - name: Build iOS IPA with EAS
         working-directory: mobile
         run: eas build --platform ios --profile testflight --non-interactive --wait --json > eas-build.json
