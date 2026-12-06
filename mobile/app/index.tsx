@@ -165,7 +165,7 @@ export default function Home() {
 
   const sendMedia = async (kind: MediaKind, source?: MediaSource, target = captureMediaTarget()) => {
     const { currentPeer, current, active, sessionToken } = target;
-    if ((!currentPeer && !active) || !current) { Alert.alert('NOVA', 'Önce bir sohbet açın.'); return; }
+    if ((!currentPeer && !active) || !current) { Alert.alert('Naber', 'Önce bir sohbet açın.'); return; }
     if (mediaInFlight.current) return;
     mediaInFlight.current = true;
     setMediaBusy(true);
@@ -634,7 +634,7 @@ export default function Home() {
 
   const createRoom = async () => {
     const name = roomName.trim();
-    if (!name) { Alert.alert('NOVA', 'Grup veya konu adını girin.'); return; }
+    if (!name) { Alert.alert('Naber', 'Grup veya konu adını girin.'); return; }
     const members = [...new Set(memberNames.split(/[ ,;]+/).map(x => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
     try {
       setRoomBusy(true);
@@ -677,14 +677,14 @@ export default function Home() {
 
   const addTopicMembers = async () => {
     const room = roomRef.current;
-    if (!room || room.mode !== 'topics') { Alert.alert('NOVA', 'Katılımcı eklemek için bir konu sohbeti açın.'); return; }
+    if (!room || room.mode !== 'topics') { Alert.alert('Naber', 'Katılımcı eklemek için bir konu sohbeti açın.'); return; }
     const names = [...new Set(memberNames.split(/[ ,;]+/).map(x => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
-    if (!names.length) { Alert.alert('NOVA', 'Eklenecek kullanıcı adını yazın.'); return; }
+    if (!names.length) { Alert.alert('Naber', 'Eklenecek kullanıcı adını yazın.'); return; }
     try {
       const result = await api(`/api/topics/${room.id}/members`, { members: names });
       setRoomMembers(result.members || []);
       setMemberNames('');
-      Alert.alert('NOVA', 'Katılımcılar eklendi. Yeni katılımcılar bundan sonraki mesajları alır.');
+      Alert.alert('Naber', 'Katılımcılar eklendi. Yeni katılımcılar bundan sonraki mesajları alır.');
     } catch (error: any) { Alert.alert('Katılımcı eklenemedi', error.message || 'İşlem başarısız.'); }
   };
 
@@ -715,7 +715,7 @@ export default function Home() {
 
   const register = async () => {
 
-    if (password.length < 6) { Alert.alert('NOVA', 'Şifre en az 6 karakter olmalı.'); return; }
+    if (password.length < 6) { Alert.alert('Naber', 'Şifre en az 6 karakter olmalı.'); return; }
     try {
       await sodium.ready;
 
@@ -743,7 +743,7 @@ export default function Home() {
       setRecoveryShown(recoveryKey);
       connectSocket(result.token);
     } catch (error: any) {
-      Alert.alert('NOVA', error.message);
+      Alert.alert('Naber', error.message);
     }
   };
 
@@ -775,12 +775,12 @@ export default function Home() {
       await storeSession(result.token, result.user, secret);
       connectSocket(result.token);
     } catch (error: any) {
-      Alert.alert('NOVA', error.message);
+      Alert.alert('Naber', error.message);
     }
   };
 
   const recover = async () => {
-    if (newPassword.length < 6) { Alert.alert('NOVA', 'Yeni şifre en az 6 karakter olmalı.'); return; }
+    if (newPassword.length < 6) { Alert.alert('Naber', 'Yeni şifre en az 6 karakter olmalı.'); return; }
     try {
       await sodium.ready;
 
@@ -816,7 +816,7 @@ export default function Home() {
       connectSocket(result.token);
       setScreen('login');
 
-      Alert.alert('NOVA', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
+      Alert.alert('Naber', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
     } catch (error: any) {
       Alert.alert('Hesap kurtarma', error.message);
     }
@@ -847,7 +847,7 @@ export default function Home() {
       await loadHistory(user.username);
       await syncPending();
     } catch (error: any) {
-      Alert.alert('NOVA', error.message);
+      Alert.alert('Naber', error.message);
     }
   };
 
@@ -953,7 +953,7 @@ export default function Home() {
   if (recoveryShown) {
     return (
       <View style={s.root}>
-        <Text style={s.logo}>NOVA</Text>
+        <Text style={s.logo}>NBR</Text>
         <Text style={s.title}>Kurtarma anahtarın</Text>
         <Text style={s.body}>
           Bu anahtarı güvenli bir yere yaz. Telefonunu kaybedersen hesabını ve şifreleme anahtarını kurtarmak için gerekecek. Bu anahtar tekrar gösterilemez.
@@ -965,7 +965,7 @@ export default function Home() {
           style={s.button}
           onPress={() => {
             setRecoveryShown('');
-            Alert.alert('NOVA', 'Anahtarı güvenli bir yere kaydettiğinden emin ol.');
+            Alert.alert('Naber', 'Anahtarı güvenli bir yere kaydettiğinden emin ol.');
           }}
         >
           <Text style={s.buttonText}>Kaydettim, devam et</Text>
@@ -980,10 +980,10 @@ export default function Home() {
         style={s.authRoot}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NOVA</Text></View>
+        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NBR</Text></View>
         <View style={s.authContent}>
-          <Text style={s.authTitle}>{screen === 'recover' ? 'Hesabını kurtar' : screen === 'register' ? 'NOVA’ya katıl' : 'Sohbetlerin, özel kalsın.'}</Text>
-          <Text style={s.authSubtitle}>{screen === 'recover' ? 'Hesabını açarken oluşturduğun kurtarma anahtarını gir.' : screen === 'register' ? 'Telefon numarası yok. E-posta yok. Sadece NOVA.' : 'Bağlantıda kalmanın daha sakin ve güvenli yolu.'}</Text>
+          <Text style={s.authTitle}>{screen === 'recover' ? 'Hesabını kurtar' : screen === 'register' ? 'Naber’e katıl' : 'Sohbetlerin, özel kalsın.'}</Text>
+          <Text style={s.authSubtitle}>{screen === 'recover' ? 'Hesabını açarken oluşturduğun kurtarma anahtarını gir.' : screen === 'register' ? 'Telefon numarası yok. E-posta yok. Sadece Naber.' : 'Bağlantıda kalmanın daha sakin ve güvenli yolu.'}</Text>
 
           <View style={s.fieldGroup}>
             <Text style={s.fieldLabel}>Kullanıcı adı</Text>
@@ -1018,7 +1018,7 @@ export default function Home() {
             <Pressable onPress={() => setScreen('recover')}><Text style={s.authLink}>Kurtarma anahtarı</Text></Pressable>
           </View>
         </View>
-        <Text style={s.authFooter}>Telefon numarası yok. E-posta yok. Sadece NOVA.</Text>
+        <Text style={s.authFooter}>Telefon numarası yok. E-posta yok. Sadece Naber.</Text>
       </KeyboardAvoidingView>
     );
   }
@@ -1029,7 +1029,7 @@ export default function Home() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={s.top}>
-        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NOVA</Text></View>
+        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NBR</Text></View>
         <Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable>
       </View>
 
@@ -1059,7 +1059,7 @@ export default function Home() {
 
       <View style={s.shareRow}>
         <Text style={s.small}>Kişisel bağlantın</Text>
-        <Pressable onPress={() => Share.share({ message: `NOVA'da benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}` })}>
+        <Pressable onPress={() => Share.share({ message: `Naber’de benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}` })}>
           <Text style={s.link}>Paylaş</Text>
         </Pressable>
       </View>

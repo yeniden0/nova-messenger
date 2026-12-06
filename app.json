@@ -1,6 +1,7 @@
 {
   "expo": {
-    "name": "NOVA Messenger",
+    "name": "Naber",
+    "icon": "./mobile/assets/nbr-icon.png",
     "slug": "nova-messenger",
     "scheme": "nova",
     "version": "1.1.0",
