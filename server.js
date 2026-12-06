@@ -569,7 +569,7 @@ app.get('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
   res.json({ messages:q.rows.reverse() });
 }));
 app.post('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
-  const data = z.object({ ciphertexts:z.record(z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length<=100) }).parse(req.body);
+  const data = z.object({ ciphertexts:z.record(z.string(), z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length<=100) }).parse(req.body);
   const members = await db.query('SELECT user_id FROM group_members WHERE group_id=$1', [req.params.id]);
   if (!members.rowCount) return res.status(404).json({ error: 'Grup bulunamadı.' });
   if (!members.rows.some(x=>x.user_id===req.user.id)) return res.status(403).json({ error: 'Bu grubun üyesi değilsiniz.' });
@@ -643,7 +643,7 @@ app.get('/api/topics/:id/messages', auth, asyncRoute(async(req,res)=>{
  res.json({messages:q.rows.reverse()});
 }));
 app.post('/api/topics/:id/messages', auth, asyncRoute(async(req,res)=>{
- const data=z.object({ciphertexts:z.record(z.string().min(20).max(13000000))}).parse(req.body);
+ const data=z.object({ciphertexts:z.record(z.string(), z.string().min(20).max(13000000))}).parse(req.body);
  const members=await db.query('SELECT user_id FROM topic_members WHERE topic_id=$1',[req.params.id]);
  if(!members.rowCount)return res.status(404).json({error:'Konu bulunamadı.'});
  if(!members.rows.some(x=>x.user_id===req.user.id))return res.status(403).json({error:'Bu konunun katılımcısı değilsiniz.'});
@@ -667,7 +667,7 @@ app.get('/api/statuses', auth, asyncRoute(async (req, res) => {
 }));
 app.post('/api/statuses', auth, asyncRoute(async (req, res) => {
   const data=z.object({
-    ciphertexts:z.record(z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length>0&&Object.keys(x).length<=500),
+    ciphertexts:z.record(z.string(), z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length>0&&Object.keys(x).length<=500),
     durationHours:z.number().int().min(1).max(24).default(24)
   }).parse(req.body);
   const recipients=Object.keys(data.ciphertexts);
