@@ -50,6 +50,12 @@
     "splash": {
       "backgroundColor": "#122231",
       "resizeMode": "contain"
+    },
+    "owner": "mesutmfs-team",
+    "extra": {
+      "eas": {
+        "projectId": "9b39ecc9-ed9b-4872-bda1-10040b9359f6"
+      }
     }
   }
 }
