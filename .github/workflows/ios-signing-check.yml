@@ -54,4 +54,30 @@ jobs:
               provisioningProfileAssigned: Boolean(signing.provisioningProfile),
             })),
           }))));
+          const { account } = await query(`{
+            account {
+              byName(accountName: "mesutmfs-team") {
+                appleDistributionCertificatesPaginated(first: 50) {
+                  edges { node { validityNotAfter } }
+                  pageInfo { hasNextPage }
+                }
+                appStoreConnectApiKeysPaginated(first: 50) {
+                  edges { node { roles } }
+                  pageInfo { hasNextPage }
+                }
+              }
+            }
+          }`);
+          const team = account.byName;
+          const certs = team.appleDistributionCertificatesPaginated;
+          const keys = team.appStoreConnectApiKeysPaginated;
+          console.log(JSON.stringify({
+            storedCertificates: certs.edges.length,
+            unexpiredCertificates: certs.edges.filter(
+              ({ node }) => Date.parse(node.validityNotAfter) > Date.now()
+            ).length,
+            storedAppStoreConnectKeys: keys.edges.length,
+            moreCertificates: certs.pageInfo.hasNextPage,
+            moreKeys: keys.pageInfo.hasNextPage,
+          }));
           JS
