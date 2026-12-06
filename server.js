@@ -56,6 +56,7 @@ function presignMediaUrl(method, objectKey, expires = 900) {
 }
 const sockets = new Map();
 const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/);
+const uuidSchema = z.string().uuid();
 const passwordSchema = z.string().min(6).max(200);
 const publicKeySchema = z.string().min(40).max(5000);
 const encryptedVaultSchema = z.string().min(40).max(10000);
@@ -84,6 +85,11 @@ app.get('/', (req, res) => {
   });
 
 });
+app.param('id', (_req, _res, next, id) => {
+  const result = uuidSchema.safeParse(id);
+  next(result.success ? undefined : result.error);
+});
+
 async function init() {
   await db.query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -433,18 +439,20 @@ app.get('/api/media/:id', auth, asyncRoute(async (req,res) => {
 app.delete('/api/media/:id', auth, asyncRoute(async (req,res) => {
   const q=await db.query('SELECT object_key FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
   if(!q.rowCount)return res.json({ok:true});
-  try{await fetch(presignMediaUrl('DELETE',q.rows[0].object_key,60),{method:'DELETE'})}catch{}
+  const deleted = await fetch(presignMediaUrl('DELETE', q.rows[0].object_key, 60), { method: 'DELETE' });
+  if (!deleted.ok && deleted.status !== 404) {
+    return res.status(502).json({ error: 'Medya depolamadan silinemedi.' });
+  }
   await db.query('DELETE FROM media_attachments WHERE id=$1 AND sender_id=$2',[req.params.id,req.user.id]);
   res.json({ok:true});
 }));
 
 app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
   const q = await db.query(
-    `SELECT peer.username AS "username", latest.created_at AS "createdAt",
+    `SELECT peer.id AS "peerId", peer.username AS "username", latest.created_at AS "createdAt",
             CASE WHEN latest.sender_id=$1 THEN latest.sender_ciphertext ELSE latest.ciphertext END AS ciphertext,
             CASE WHEN latest.sender_id=$1 THEN true ELSE false END AS mine,
-            COALESCE(unread.count,0)::int AS unread,
-            (sockets.has(peer.id)) AS "isOnline"
+            COALESCE(unread.count,0)::int AS unread
      FROM (
        SELECT DISTINCT CASE WHEN sender_id=$1 THEN recipient_id ELSE sender_id END AS peer_id
        FROM messages WHERE sender_id=$1 OR recipient_id=$1
@@ -462,7 +470,11 @@ app.get('/api/conversations', auth, asyncRoute(async (req, res) => {
      ) unread ON true
      ORDER BY latest.created_at DESC LIMIT 100`, [req.user.id]
   );
-  res.json({ conversations: q.rows });
+  const conversations = q.rows.map(({ peerId, ...conversation }) => ({
+    ...conversation,
+    isOnline: sockets.get(peerId)?.readyState === WebSocket.OPEN
+  }));
+  res.json({ conversations });
 }));
 app.get('/api/conversations/:username/messages', auth, asyncRoute(async (req, res) => {
   const username = usernameSchema.parse(req.params.username).toLowerCase();
@@ -557,7 +569,7 @@ app.get('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
   res.json({ messages:q.rows.reverse() });
 }));
 app.post('/api/groups/:id/messages', auth, asyncRoute(async (req, res) => {
-  const data = z.object({ ciphertexts:z.record(z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length<=100) }).parse(req.body);
+  const data = z.object({ ciphertexts:z.record(z.string(), z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length<=100) }).parse(req.body);
   const members = await db.query('SELECT user_id FROM group_members WHERE group_id=$1', [req.params.id]);
   if (!members.rowCount) return res.status(404).json({ error: 'Grup bulunamadı.' });
   if (!members.rows.some(x=>x.user_id===req.user.id)) return res.status(403).json({ error: 'Bu grubun üyesi değilsiniz.' });
@@ -631,7 +643,7 @@ app.get('/api/topics/:id/messages', auth, asyncRoute(async(req,res)=>{
  res.json({messages:q.rows.reverse()});
 }));
 app.post('/api/topics/:id/messages', auth, asyncRoute(async(req,res)=>{
- const data=z.object({ciphertexts:z.record(z.string().min(20).max(13000000))}).parse(req.body);
+ const data=z.object({ciphertexts:z.record(z.string(), z.string().min(20).max(13000000))}).parse(req.body);
  const members=await db.query('SELECT user_id FROM topic_members WHERE topic_id=$1',[req.params.id]);
  if(!members.rowCount)return res.status(404).json({error:'Konu bulunamadı.'});
  if(!members.rows.some(x=>x.user_id===req.user.id))return res.status(403).json({error:'Bu konunun katılımcısı değilsiniz.'});
@@ -655,7 +667,7 @@ app.get('/api/statuses', auth, asyncRoute(async (req, res) => {
 }));
 app.post('/api/statuses', auth, asyncRoute(async (req, res) => {
   const data=z.object({
-    ciphertexts:z.record(z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length>0&&Object.keys(x).length<=500),
+    ciphertexts:z.record(z.string(), z.string().min(20).max(13000000)).refine(x=>Object.keys(x).length>0&&Object.keys(x).length<=500),
     durationHours:z.number().int().min(1).max(24).default(24)
   }).parse(req.body);
   const recipients=Object.keys(data.ciphertexts);

@@ -41,7 +41,7 @@ export default function Home() {
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Sunucu hatası (${response.status})`);
+    if (!response.ok) throw Object.assign(new Error(data.error || `Sunucu hatası (${response.status})`), { status: response.status });
     return data;
   }, []);
 
@@ -59,7 +59,7 @@ export default function Home() {
     const nonce = webCrypto.getRandomValues(new Uint8Array(12));
     const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
     const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
-    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, secret);
+    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, Uint8Array.from(secret));
     return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt: b64(salt), nonce: b64(nonce), cipher: b64(new Uint8Array(cipher)) });
   };
 
@@ -78,8 +78,9 @@ export default function Home() {
 
   const getHistoryKey = async (username: string) => {
     const storageKey = `nova_history_key_${username}`;
-    let key = await SecureStore.getItemAsync(storageKey);
-    if (!key) { key = b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES)); await SecureStore.setItemAsync(storageKey, key); }
+    const storedKey = await SecureStore.getItemAsync(storageKey);
+    const key = storedKey ?? b64(sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES));
+    if (!storedKey) await SecureStore.setItemAsync(storageKey, key);
     return unb64(key);
   };
   const readHistory = async (other: string): Promise<ChatMessage[]> => {
@@ -173,7 +174,11 @@ export default function Home() {
         if (!key || !active) return;
         await storeSession(savedToken, user, key);
         connectSocket(savedToken);
-      } catch { await SecureStore.deleteItemAsync('nova_token'); }
+      } catch (error) {
+        if (active && (error as { status?: number })?.status === 401) {
+          await SecureStore.deleteItemAsync('nova_token');
+        }
+      }
     })();
     const timer = setInterval(() => { if (AppState.currentState === 'active') void syncPending(); }, 12000);
     return () => { active = false; clearInterval(timer); wsRef.current?.close(); };
@@ -206,7 +211,7 @@ export default function Home() {
         secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
         if (secret) {
           const passwordVault = await makePasswordVault(unb64(secret), password);
-          await api('/api/keys/password-vault', { passwordVault });
+          await api('/api/keys/password-vault', { passwordVault }, 'POST', result.token);
         }
       }
       if (!secret) { Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınızla hesabı kurtarın.'); return; }
