@@ -1,0 +1,57 @@
+name: Read iOS signing status
+on:
+  push:
+    branches: [codex/ios-signing-check]
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read EAS signing metadata
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const token = process.env.EXPO_TOKEN?.replace(/[\r\n]/g, '').trim();
+          if (!token) throw new Error('Expo token unavailable to workflow');
+          async function query(document) {
+            const response = await fetch('https://api.expo.dev/graphql', {
+              method: 'POST',
+              headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+              body: JSON.stringify({ query: document }),
+            });
+            if (!response.ok) throw new Error('Expo API HTTP ' + response.status);
+            const result = await response.json();
+            if (result.errors?.length) {
+              const codes = result.errors.map(error => error.extensions?.code ?? 'unknown');
+              throw new Error('Expo API rejected read-only query: ' + codes.join(', '));
+            }
+            return result.data;
+          }
+          const { app } = await query(`{
+            app {
+              byFullName(fullName: "@mesutmfs-team/nova-messenger") {
+                iosAppCredentials {
+                  appleAppIdentifier { bundleIdentifier }
+                  appStoreConnectApiKeyForSubmissions { id }
+                  iosAppBuildCredentialsList(filter: { iosDistributionType: APP_STORE }) {
+                    distributionCertificate { id }
+                    provisioningProfile { id }
+                  }
+                }
+              }
+            }
+          }`);
+          const matches = app.byFullName.iosAppCredentials.filter(
+            entry => entry.appleAppIdentifier?.bundleIdentifier === 'com.nova.messenger'
+          );
+          console.log(JSON.stringify(matches.map(entry => ({
+            appStoreConnectKeyAssigned: Boolean(entry.appStoreConnectApiKeyForSubmissions),
+            appStoreSigning: entry.iosAppBuildCredentialsList.map(signing => ({
+              distributionCertificateAssigned: Boolean(signing.distributionCertificate),
+              provisioningProfileAssigned: Boolean(signing.provisioningProfile),
+            })),
+          }))));
+          JS
