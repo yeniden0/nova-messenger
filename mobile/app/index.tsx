@@ -78,7 +78,7 @@ export default function Home() {
     });
 
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Sunucu hatası (${response.status})`);
+    if (!response.ok) throw Object.assign(new Error(data.error || `Sunucu hatası (${response.status})`), { status: response.status });
     return data;
   }, []);
 
@@ -168,8 +168,10 @@ export default function Home() {
         for (const member of recipients) ciphertexts[member.id] = b64(sodium.crypto_box_seal(plain, unb64(member.publicKey)));
         const sent = await api(`/api/${active.mode}/${active.id}/messages`, { ciphertexts });
         item = { id: sent.id, text: envelope, mine: true, createdAt: sent.createdAt };
-        setRoomMembers(recipients);
-        setRoomMessages(previous => [...previous, item].slice(-300));
+        if (roomRef.current === active) {
+          setRoomMembers(recipients);
+          setRoomMessages(previous => [...previous, item].slice(-300));
+        }
       } else {
         const sent = await api('/api/messages', {
           to: currentPeer!.username,
@@ -378,7 +380,7 @@ export default function Home() {
         if (packet.type === 'group_message') {
           const current = meRef.current;
           const active = roomRef.current;
-          if (current && active?.mode === 'groups' && active.id === packet.groupId) {
+          if (current && packet.from !== current.username && active?.mode === 'groups' && active.id === packet.groupId) {
             const clear = sodium.crypto_box_seal_open(unb64(packet.ciphertext), unb64(current.publicKey), unb64(privateRef.current));
             if (clear) {
               const incoming: ChatMessage = { id: packet.id, text: sodium.to_string(clear), mine: false, createdAt: packet.createdAt };
@@ -418,8 +420,10 @@ export default function Home() {
 
         await storeSession(savedToken, user, key);
         connectSocket(savedToken);
-      } catch {
-        await SecureStore.deleteItemAsync('nova_token');
+      } catch (error) {
+        if (active && (error as { status?: number })?.status === 401) {
+          await SecureStore.deleteItemAsync('nova_token');
+        }
       }
     })();
 
@@ -516,8 +520,10 @@ export default function Home() {
         ciphertexts[member.id] = b64(sodium.crypto_box_seal(sodium.from_string(text), unb64(member.publicKey)));
       }
       const result = await api(`/api/${room.mode}/${room.id}/messages`, { ciphertexts });
-      setRoomMessages(previous => [...previous, { id: result.id, text, mine: true, createdAt: result.createdAt }].slice(-300));
-      setRoomDraft('');
+      if (roomRef.current === room) {
+        setRoomMessages(previous => [...previous, { id: result.id, text, mine: true, createdAt: result.createdAt }].slice(-300));
+        setRoomDraft('');
+      }
     } catch (error: any) {
       Alert.alert('Mesaj gönderilemedi', error.message || 'Sunucu hatası.');
     }
@@ -549,6 +555,7 @@ export default function Home() {
           if (clear) decoded.push({ id: row.id, text: sodium.to_string(clear), mine: row.sender === current.username, createdAt: row.createdAt });
         } catch {}
       }
+      if (roomRef.current !== room || meRef.current !== current) return;
       setRoomMessages(decoded);
       for (const item of decoded) void loadNativeMedia(item);
     } catch {}
@@ -610,7 +617,7 @@ export default function Home() {
         secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
         if (secret) {
           const passwordVault = await makePasswordVault(unb64(secret), password);
-          await api('/api/keys/password-vault', { passwordVault });
+          await api('/api/keys/password-vault', { passwordVault }, 'POST', result.token);
         }
       }
 

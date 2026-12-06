@@ -41,7 +41,7 @@ export default function Home() {
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Sunucu hatası (${response.status})`);
+    if (!response.ok) throw Object.assign(new Error(data.error || `Sunucu hatası (${response.status})`), { status: response.status });
     return data;
   }, []);
 
@@ -173,7 +173,11 @@ export default function Home() {
         if (!key || !active) return;
         await storeSession(savedToken, user, key);
         connectSocket(savedToken);
-      } catch { await SecureStore.deleteItemAsync('nova_token'); }
+      } catch (error) {
+        if (active && (error as { status?: number })?.status === 401) {
+          await SecureStore.deleteItemAsync('nova_token');
+        }
+      }
     })();
     const timer = setInterval(() => { if (AppState.currentState === 'active') void syncPending(); }, 12000);
     return () => { active = false; clearInterval(timer); wsRef.current?.close(); };
@@ -206,7 +210,7 @@ export default function Home() {
         secret = await SecureStore.getItemAsync(`nova_private_${result.user.username}`);
         if (secret) {
           const passwordVault = await makePasswordVault(unb64(secret), password);
-          await api('/api/keys/password-vault', { passwordVault });
+          await api('/api/keys/password-vault', { passwordVault }, 'POST', result.token);
         }
       }
       if (!secret) { Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınızla hesabı kurtarın.'); return; }

@@ -64,10 +64,9 @@ test('group and topic media use shared object storage with per-member access con
   assert.ok(server.includes('groupId: z.string().uuid().optional()'));
   assert.ok(server.includes('topicId: z.string().uuid().optional()'));
   assert.ok(server.includes('FROM media_attachment_recipients mar WHERE mar.media_id=ma.id AND mar.user_id=$2'));
-  assert.ok(client.includes('initTarget={groupId:activeGroup}'));
-  assert.ok(client.includes('initTarget={topicId:activeTopic}'));
-  assert.ok(client.includes("'/groups/'+activeGroup+'/messages'"));
-  assert.ok(client.includes("'/topics/'+activeTopic+'/messages'"));
+  assert.ok(client.includes('const initTarget=topicId?{topicId}:groupId?{groupId}:{to:recipient}'));
+  assert.ok(client.includes("'/groups/'+groupId+'/messages'"));
+  assert.ok(client.includes("'/topics/'+topicId+'/messages'"));
 });
 
 test('web client can transcode oversized video before enforcing the 100 MB cap', () => {
