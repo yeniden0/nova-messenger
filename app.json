@@ -8,7 +8,7 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "plugins": ["expo-router", "expo-secure-store"],
-    "ios": { "bundleIdentifier": "com.nova.messenger", "supportsTablet": true },
+    "ios": { "bundleIdentifier": "com.nabermessenger.ios", "supportsTablet": true },
     "android": { "package": "com.nova.messenger" }
   }
 }

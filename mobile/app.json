@@ -33,7 +33,7 @@
       ]
     ],
     "ios": {
-      "bundleIdentifier": "com.nova.messenger",
+      "bundleIdentifier": "com.nabermessenger.ios",
       "supportsTablet": true,
       "buildNumber": "1"
     },
