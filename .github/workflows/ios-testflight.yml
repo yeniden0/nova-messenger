@@ -75,7 +75,10 @@ jobs:
           node -e '
             const fs = require("fs");
             const data = JSON.parse(fs.readFileSync("eas-build.json", "utf8"));
-            const url = data.artifacts?.buildUrl || data.artifacts?.applicationArchiveUrl;
+            const builds = Array.isArray(data) ? data : [data];
+            const build = builds.find(b => b?.platform?.toUpperCase() === "IOS" && b?.status?.toUpperCase() === "FINISHED" && (b.artifacts?.applicationArchiveUrl || b.artifacts?.buildUrl));
+            const url = build?.artifacts?.applicationArchiveUrl || build?.artifacts?.buildUrl;
+            if (build?.id) console.log("EAS build ID:", build.id);
             if (!url) {
               console.error("EAS build completed but no IPA download URL was returned.");
               console.error(JSON.stringify(data, null, 2));
