@@ -16,7 +16,15 @@
           "cameraPermission": "NOVA ile fotoğraf çekmek için kamera erişimi gerekir."
         }
       ],
-      "react-native-compressor"
+      "react-native-compressor",
+      "expo-audio",
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": "NOVA görüntülü aramalar için kamera erişimi kullanır.",
+          "microphonePermission": "NOVA sesli mesajlar ve aramalar için mikrofon erişimi kullanır."
+        }
+      ]
     ],
     "ios": {
       "bundleIdentifier": "com.nova.messenger",

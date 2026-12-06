@@ -19,7 +19,8 @@ test('message history returns sender ciphertext to the sender', () => {
 test('web text and media send paths include sender encrypted copies', () => {
   assert.match(client, /senderCiphertext:b64\(selfEncrypted\)/);
   assert.doesNotMatch(client, /\.\.\.\(selfEncrypted\?\{senderCiphertext:/);
-  assert.ok((client.match(/const selfEncrypted=sodium\.crypto_box_seal/g) || []).length >= 1);
+  assert.match(client, /selfEncrypted=sodium\.crypto_box_seal/);
+  assert.match(client, /senderCiphertext:b64\(sodium\.crypto_box_seal\(plain,unb64\(sender\.publicKey\)\)\)/);
 });
 
 

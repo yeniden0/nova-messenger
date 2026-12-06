@@ -1,5 +1,9 @@
+import { NativeCallVideo, useNativeCalls } from '../lib/calls';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder } from 'expo-audio';
+import * as DocumentPicker from 'expo-document-picker';
+import * as Sharing from 'expo-sharing';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { VideoView, useVideoPlayer } from 'expo-video';
@@ -18,6 +22,45 @@ type ChatMessage = { id: string; text: string; mine: boolean; createdAt?: string
 type Room = { id: string; name?: string; title?: string; memberCount: number; createdAt?: string };
 type RoomMember = { id: string; username: string; publicKey: string };
 type RoomMode = 'direct' | 'groups' | 'topics';
+type MediaKind = 'image' | 'video' | 'audio' | 'document';
+type MediaSource = { uri: string; name: string; mime: string; duration?: number };
+
+function NativeAudio({ uri }: { uri: string }) {
+  const player = useAudioPlayer(uri);
+  const status = useAudioPlayerStatus(player);
+  return (
+    <Pressable onPress={() => {
+      if (status.playing) player.pause();
+      else {
+        if (status.didJustFinish || (status.duration > 0 && status.currentTime >= status.duration)) void player.seekTo(0);
+        player.play();
+      }
+    }} accessibilityRole="button" accessibilityLabel={status.playing ? 'Sesli mesajı duraklat' : 'Sesli mesajı oynat'}>
+      <Text style={s.messageText}>{status.playing ? 'Ⅱ Duraklat' : '▶ Sesli mesaj'}</Text>
+    </Pressable>
+  );
+}
+
+function MediaMessage({ item, uri }: { item: ChatMessage; uri?: string }) {
+  let payload;
+  try { payload = JSON.parse(item.text); } catch {}
+  if (!payload?.mediaId) return <Text style={s.messageText}>{item.text}</Text>;
+  if (!uri) return <Text style={s.messageText}>Dosya indiriliyor…</Text>;
+  if (payload.type === 'image') return <Image source={{uri}} style={{width:250,height:220,borderRadius:12}} resizeMode="contain" />;
+  if (payload.type === 'video') return <NativeVideo uri={uri} />;
+  if (payload.type === 'audio') return <NativeAudio uri={uri} />;
+  if (payload.type === 'document') return (
+    <Pressable onPress={() => {
+      void Sharing.isAvailableAsync().then(available => {
+        if (!available) throw new Error('Bu cihazda dosya paylaşımı kullanılamıyor.');
+        return Sharing.shareAsync(uri, { dialogTitle: 'Belgeyi aç veya kaydet' });
+      }).catch(error => Alert.alert('Belge açılamadı', error.message));
+    }} accessibilityRole="button">
+      <Text style={s.messageText}>{payload.name || 'Belgeyi aç'}</Text>
+    </Pressable>
+  );
+  return <Text style={s.messageText}>{item.text}</Text>;
+}
 
 function NativeVideo({ uri }: { uri: string }) {
   const player = useVideoPlayer(uri, instance => { instance.loop = false; });
@@ -44,6 +87,13 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [mediaUris, setMediaUris] = useState<Record<string, string>>({});
   const [mediaBusy, setMediaBusy] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const audioSession = useRef('');
+  const voiceAction = useRef<((send: boolean) => Promise<void>) | null>(null);
+  const voiceTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mediaInFlight = useRef(false);
 
   const [roomMode, setRoomMode] = useState<RoomMode>('direct');
   const [groups, setGroups] = useState<Room[]>([]);
@@ -57,6 +107,7 @@ export default function Home() {
   const [roomBusy, setRoomBusy] = useState(false);
 
   const wsRef = useRef<WebSocket|null>(null);
+  const { call, start: startCall, accept: acceptCall, handle: handleCallSignal, finish: endCall, toggle: toggleCallTrack } = useNativeCalls(wsRef);
   const tokenRef = useRef('');
   const meRef = useRef<User|null>(null);
   const privateRef = useRef('');
@@ -85,15 +136,21 @@ export default function Home() {
   const loadNativeMedia = useCallback(async (item: ChatMessage) => {
     try {
       const payload = JSON.parse(item.text);
-      if (!['image','video'].includes(payload?.type) || !payload.mediaId || !payload.key || !payload.nonce || mediaUris[item.id]) return;
+      if (!['image','video','audio','document'].includes(payload?.type) || !payload.mediaId || !payload.key || !payload.nonce || mediaUris[item.id]) return;
       const metadata = await api('/api/media/' + encodeURIComponent(payload.mediaId), undefined, 'GET');
       const encryptedPath = (FileSystem.cacheDirectory || '') + 'nova-' + payload.mediaId + '.enc';
-      await FileSystem.downloadAsync(metadata.downloadUrl, encryptedPath);
+      const downloaded = await FileSystem.downloadAsync(metadata.downloadUrl, encryptedPath);
+      if (downloaded.status !== 200) throw new Error('Medya dosyası indirilemedi.');
       const encryptedBase64 = await FileSystem.readAsStringAsync(encryptedPath, { encoding: FileSystem.EncodingType.Base64 });
+      await FileSystem.deleteAsync(encryptedPath, { idempotent: true });
       const encrypted = sodium.from_base64(encryptedBase64, sodium.base64_variants.ORIGINAL);
       const clear = sodium.crypto_secretbox_open_easy(encrypted, unb64(payload.nonce), unb64(payload.key));
       if (!clear) throw new Error('Medya şifresi doğrulanamadı.');
-      const extension = payload.type === 'video' ? '.mp4' : (payload.mime === 'image/png' ? '.png' : '.jpg');
+      const ext = typeof payload.name === 'string' ? payload.name.match(/\.[a-z0-9]{1,10}$/i)?.[0] : undefined;
+      const extension = payload.type === 'document' ? ext || '.bin'
+        : payload.type === 'audio' ? ({ 'audio/webm': '.webm', 'audio/ogg': '.ogg', 'audio/mpeg': '.mp3', 'audio/wav': '.wav' }[metadata.mimeType as string] || '.m4a')
+        : payload.type === 'video' ? (metadata.mimeType === 'video/webm' ? '.webm' : '.mp4')
+        : metadata.mimeType === 'image/png' ? '.png' : '.jpg';
       const localPath = (FileSystem.cacheDirectory || '') + 'nova-' + payload.mediaId + extension;
       await FileSystem.writeAsStringAsync(localPath, sodium.to_base64(clear, sodium.base64_variants.ORIGINAL), { encoding: FileSystem.EncodingType.Base64 });
       setMediaUris(previous => ({ ...previous, [item.id]: localPath }));
@@ -102,92 +159,174 @@ export default function Home() {
     }
   }, [api, mediaUris]);
 
-  const sendMedia = async (kind: 'image' | 'video') => {
-    const currentPeer = peerRef.current;
-    const current = meRef.current;
-    const active = roomRef.current;
+  const captureMediaTarget = () => ({
+    currentPeer: peerRef.current, current: meRef.current, active: roomRef.current, sessionToken: tokenRef.current
+  });
+
+  const sendMedia = async (kind: MediaKind, source?: MediaSource, target = captureMediaTarget()) => {
+    const { currentPeer, current, active, sessionToken } = target;
     if ((!currentPeer && !active) || !current) { Alert.alert('NOVA', 'Önce bir sohbet açın.'); return; }
-    if (mediaBusy) return;
+    if (mediaInFlight.current) return;
+    mediaInFlight.current = true;
     setMediaBusy(true);
+    let encryptedPath: string | undefined;
+    let mediaId: string | undefined;
+    let completed = false;
+    const mediaApi = (path: string, body?: unknown, method = 'POST') => api(path, body, method, sessionToken);
     try {
       await sodium.ready;
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) throw new Error('Fotoğraf ve video erişim izni verilmedi.');
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: kind === 'image' ? ['images'] : ['videos'],
-        quality: 0.75,
-        videoQuality: ImagePicker.UIImagePickerControllerQualityType.Medium,
-        allowsEditing: false,
-        exif: false
-      });
-      if (result.canceled || !result.assets?.length) return;
-      const asset = result.assets[0];
-      if (!asset.mimeType?.startsWith(kind === 'video' ? 'video/' : 'image/')) throw new Error('Seçilen dosya türü desteklenmiyor.');
+      let selected = source;
+      if (kind === 'document') {
+        const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+        if (result.canceled) return;
+        const asset = result.assets[0];
+        selected = { uri: asset.uri, name: asset.name, mime: 'application/octet-stream' };
+      } else if (kind === 'image' || kind === 'video') {
+        const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!permission.granted) throw new Error('Fotoğraf ve video erişim izni verilmedi.');
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: kind === 'image' ? ['images'] : ['videos'],
+          quality: 0.75,
+          videoQuality: ImagePicker.UIImagePickerControllerQualityType.Medium,
+          exif: false
+        });
+        if (result.canceled || !result.assets.length) return;
+        const asset = result.assets[0];
+        const extension = kind === 'video' ? '.mp4' : '.jpg';
+        const uri = kind === 'video'
+          ? await VideoCompressor.compress(asset.uri, { compressionMethod: 'auto', preserveMetadata: false }, () => {})
+          : await ImageCompressor.compress(asset.uri, { compressionMethod: 'auto', maxWidth: 2560, maxHeight: 2560, quality: 0.85 });
+        selected = {
+          uri, name: (asset.fileName || 'nova').replace(/\.[^.]+$/, '') + extension,
+          mime: kind === 'video' ? 'video/mp4' : 'image/jpeg',
+          duration: asset.duration ? asset.duration / 1000 : undefined
+        };
+      }
+      if (!selected || tokenRef.current !== sessionToken) return;
       if (!privateRef.current) throw new Error('Bu cihazda özel anahtar açık değil.');
-      const uploadUri = kind === 'video'
-        ? await VideoCompressor.compress(asset.uri, { compressionMethod: 'auto', preserveMetadata: false }, () => {})
-        : await ImageCompressor.compress(asset.uri, { compressionMethod: 'auto', maxWidth: 2560, maxHeight: 2560, quality: 0.85 });
+      const { uri: uploadUri, name: fileName, mime: mimeType, duration } = selected;
       const fileInfo = await FileSystem.getInfoAsync(uploadUri);
-      const size = fileInfo.exists && 'size' in fileInfo ? fileInfo.size : (asset.fileSize || 0);
-      const max = kind === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
-      if (!size || size > max) throw new Error(kind === 'video' ? 'Otomatik sıkıştırma sonrasında video 100 MB sınırını aşıyor.' : 'Optimize edilen fotoğraf 25 MB sınırını aşıyor.');
-      const mimeType = kind === 'video' ? 'video/mp4' : 'image/jpeg';
-      const fileName = (asset.fileName || (kind === 'video' ? 'nova-video.mp4' : 'nova-fotograf.jpg')).replace(/\\.[^.]+$/, kind === 'video' ? '.mp4' : '.jpg');
-      const initialized = await api('/api/media/init', {
+      const size = fileInfo.exists ? fileInfo.size : 0;
+      const maxMB = kind === 'video' || kind === 'document' ? 100 : 25;
+      if (!size || size > maxMB * 1024 * 1024) throw new Error(`Dosya boş veya ${maxMB} MB sınırını aşıyor.`);
+      const initialized = await mediaApi('/api/media/init', {
         ...(active ? (active.mode === 'groups' ? { groupId: active.id } : { topicId: active.id }) : { to: currentPeer!.username }),
         fileName,
         mimeType,
         mediaType: kind,
         sizeBytes: size,
-        ...(kind === 'video' && asset.duration ? { durationSeconds: asset.duration / 1000 } : {})
+        ...(duration ? { durationSeconds: duration } : {})
       });
+      mediaId = initialized.id;
       const sourceBase64 = await FileSystem.readAsStringAsync(uploadUri, { encoding: FileSystem.EncodingType.Base64 });
       const sourceBytes = sodium.from_base64(sourceBase64, sodium.base64_variants.ORIGINAL);
       const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
       const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
       const encrypted = sodium.crypto_secretbox_easy(sourceBytes, nonce, key);
-      const encryptedPath = (FileSystem.cacheDirectory || '') + 'nova-upload-' + initialized.id + '.bin';
+      encryptedPath = (FileSystem.cacheDirectory || '') + 'nova-upload-' + initialized.id + '.bin';
       await FileSystem.writeAsStringAsync(encryptedPath, sodium.to_base64(encrypted, sodium.base64_variants.ORIGINAL), { encoding: FileSystem.EncodingType.Base64 });
       const upload = await FileSystem.uploadAsync(API + '/api' + initialized.uploadPath, encryptedPath, {
         httpMethod: 'PUT',
         uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-        headers: { Authorization: 'Bearer ' + tokenRef.current, 'Content-Type': 'application/octet-stream' }
+        headers: { Authorization: 'Bearer ' + sessionToken, 'Content-Type': 'application/octet-stream' }
       });
       if (upload.status < 200 || upload.status >= 300) throw new Error('Şifreli medya yüklenemedi (' + upload.status + ').');
-      await api('/api/media/' + initialized.id + '/complete', {});
+      if (tokenRef.current !== sessionToken) return;
+      await mediaApi('/api/media/' + initialized.id + '/complete', {});
+      completed = true;
       const envelope = JSON.stringify({
         type: kind, mediaId: initialized.id, name: fileName,
-        mime: mimeType, size, key: b64(key), nonce: b64(nonce), duration: asset.duration ? asset.duration / 1000 : undefined
+        mime: mimeType, size, key: b64(key), nonce: b64(nonce), duration
       });
       const plain = sodium.from_string(envelope);
       let item: ChatMessage;
       if (active) {
-        const membersResult = await api(`/api/${active.mode}/${active.id}/members`, undefined, 'GET');
+        const membersResult = await mediaApi(`/api/${active.mode}/${active.id}/members`, undefined, 'GET');
         const recipients: RoomMember[] = membersResult.members || [];
         const ciphertexts: Record<string,string> = {};
         for (const member of recipients) ciphertexts[member.id] = b64(sodium.crypto_box_seal(plain, unb64(member.publicKey)));
-        const sent = await api(`/api/${active.mode}/${active.id}/messages`, { ciphertexts });
+        const sent = await mediaApi(`/api/${active.mode}/${active.id}/messages`, { ciphertexts });
         item = { id: sent.id, text: envelope, mine: true, createdAt: sent.createdAt };
         if (roomRef.current === active) {
           setRoomMembers(recipients);
           setRoomMessages(previous => [...previous, item].slice(-300));
         }
       } else {
-        const sent = await api('/api/messages', {
+        const sent = await mediaApi('/api/messages', {
           to: currentPeer!.username,
           ciphertext: b64(sodium.crypto_box_seal(plain, unb64(currentPeer!.publicKey))),
           senderCiphertext: b64(sodium.crypto_box_seal(plain, unb64(current.publicKey)))
         });
         item = { id: sent.id, text: envelope, mine: true, createdAt: sent.createdAt };
-        await saveMessage(currentPeer!.username, item);
+        if (tokenRef.current === sessionToken) await saveMessage(currentPeer!.username, item);
       }
-      await loadNativeMedia(item);
+      if (tokenRef.current === sessionToken) await loadNativeMedia(item);
     } catch (error: any) {
       Alert.alert('Medya gönderilemedi', error?.message || 'Bilinmeyen hata.');
     } finally {
+      if (encryptedPath) await FileSystem.deleteAsync(encryptedPath, { idempotent: true }).catch(() => {});
+      if (mediaId && !completed) await mediaApi('/api/media/' + mediaId, undefined, 'DELETE').catch(() => {});
+      mediaInFlight.current = false;
       setMediaBusy(false);
     }
   };
+
+  const startVoice = async () => {
+    if (call || voiceAction.current || voiceBusy || mediaBusy) return;
+    const target = captureMediaTarget();
+    if (!target.current || (!target.currentPeer && !target.active)) return;
+    setVoiceBusy(true);
+    try {
+      if (!(await AudioModule.requestRecordingPermissionsAsync()).granted) throw new Error('Mikrofon izni verilmedi.');
+      if (tokenRef.current !== target.sessionToken) return;
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      audioSession.current = target.sessionToken;
+      const finish = async (send: boolean) => {
+        if (voiceAction.current !== finish) return;
+        voiceAction.current = null;
+        if (voiceTimeout.current) clearTimeout(voiceTimeout.current);
+        voiceTimeout.current = null;
+        setVoiceBusy(true);
+        setRecordingVoice(false);
+        try {
+          await recorder.stop();
+          const uri = recorder.uri;
+          await setAudioModeAsync({ allowsRecording: false });
+          if (send && uri && tokenRef.current === audioSession.current) {
+            await sendMedia('audio', { uri, name: 'nova-ses.m4a', mime: 'audio/mp4' }, target);
+          }
+          if (uri) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+        } catch (error: any) { Alert.alert('Ses kaydı', error.message); }
+        finally { setVoiceBusy(false); }
+      };
+      voiceAction.current = finish;
+      setRecordingVoice(true);
+      voiceTimeout.current = setTimeout(() => void finish(true), 5 * 60 * 1000);
+    } catch (error: any) {
+      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      Alert.alert('Ses kaydı', error.message);
+    } finally { setVoiceBusy(false); }
+  };
+
+  const renderMediaActions = () => (
+    <View style={s.mediaActions}>
+      {(['image', 'video', 'document'] as const).map((kind, index) => (
+        <Pressable key={kind} style={s.smallButton} disabled={mediaBusy || recordingVoice || voiceBusy}
+          onPress={() => void sendMedia(kind)}>
+          <Text style={s.buttonText}>{['Fotoğraf', 'Video', 'Belge'][index]}</Text>
+        </Pressable>
+      ))}
+      <Pressable style={s.smallButton} disabled={mediaBusy || voiceBusy}
+        onPress={() => recordingVoice ? void voiceAction.current?.(true) : void startVoice()}>
+        <Text style={s.buttonText}>{recordingVoice ? 'Durdur ve gönder' : 'Ses kaydet'}</Text>
+      </Pressable>
+      {recordingVoice && <Pressable style={s.smallButton} onPress={() => void voiceAction.current?.(false)}>
+        <Text style={s.buttonText}>İptal</Text>
+      </Pressable>}
+    </View>
+  );
 
   const storeSession = async (newToken: string, user: User, secret: string) => {
     tokenRef.current = newToken;
@@ -376,6 +515,7 @@ export default function Home() {
     socket.onmessage = event => {
       try {
         const packet = JSON.parse(String(event.data));
+        if (packet.type === 'call_signal') void handleCallSignal(packet);
         if (packet.type === 'message') void receivePacket(packet);
         if (packet.type === 'group_message') {
           const current = meRef.current;
@@ -398,10 +538,14 @@ export default function Home() {
       void syncPending();
     };
 
-    socket.onerror = () => {
-      // Bağlantı yoksa sonraki eşitlemede bekleyen mesajlar alınır.
+    socket.onclose = () => {
+      if (wsRef.current !== socket || tokenRef.current !== sessionToken) return;
+      endCall();
+      setTimeout(() => {
+        if (wsRef.current === socket && tokenRef.current === sessionToken) connectSocket(sessionToken);
+      }, 3000);
     };
-  }, [receivePacket, syncPending]);
+  }, [endCall, handleCallSignal, receivePacket, syncPending]);
 
   useEffect(() => {
     let active = true;
@@ -434,7 +578,9 @@ export default function Home() {
     return () => {
       active = false;
       clearInterval(timer);
-      wsRef.current?.close();
+      const socket = wsRef.current;
+      wsRef.current = null;
+      socket?.close();
     };
   }, [api, connectSocket, syncPending]);
 
@@ -778,13 +924,17 @@ export default function Home() {
   };
 
   const logout = async () => {
+    endCall('hangup');
+    await voiceAction.current?.(false);
     try {
       await api('/api/logout');
     } catch {
       // Oturum sunucuda zaten kapanmış olabilir.
     }
 
-    wsRef.current?.close();
+    const socket = wsRef.current;
+    wsRef.current = null;
+    socket?.close();
     await SecureStore.deleteItemAsync('nova_token');
 
     tokenRef.current = '';
@@ -883,6 +1033,25 @@ export default function Home() {
         <Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable>
       </View>
 
+      {call && <View style={s.callPanel}>
+        <Text style={s.heading}>@{call.peer} · {call.media === 'video' ? 'Görüntülü arama' : 'Sesli arama'}</Text>
+        <Text style={s.small}>{({ incoming: 'Gelen arama', calling: 'Aranıyor…', connecting: 'Bağlanıyor…', connected: 'Görüşme sürüyor' })[call.phase]}</Text>
+        {call.media === 'video' && NativeCallVideo && (call.local || call.remote) && <View style={s.callVideo}>
+          {call.remote && <NativeCallVideo style={StyleSheet.absoluteFill} streamURL={call.remote.toURL()} objectFit="cover" />}
+          {call.local && !call.cameraOff && <NativeCallVideo style={s.callPreview} streamURL={call.local.toURL()} objectFit="cover" mirror zOrder={1} />}
+        </View>}
+        <View style={s.callActions}>
+          {call.phase === 'incoming' ? <>
+            <Pressable style={s.smallButton} onPress={async () => { if (voiceBusy) return; await voiceAction.current?.(false); acceptCall(); }}><Text>Kabul et</Text></Pressable>
+            <Pressable style={s.smallButton} onPress={() => endCall('decline')}><Text>Reddet</Text></Pressable>
+          </> : <>
+            {call.local && <Pressable style={s.smallButton} onPress={() => toggleCallTrack('audio')}><Text>{call.muted ? 'Sesi aç' : 'Sessize al'}</Text></Pressable>}
+            {call.local && call.media === 'video' && <Pressable style={s.smallButton} onPress={() => toggleCallTrack('video')}><Text>{call.cameraOff ? 'Kamerayı aç' : 'Kamerayı kapat'}</Text></Pressable>}
+            <Pressable style={s.smallButton} onPress={() => endCall('hangup')}><Text>Bitir</Text></Pressable>
+          </>}
+        </View>
+      </View>}
+
       <View style={s.messagesTitleRow}>
         <View><Text style={s.messagesTitle}>Mesajlar</Text><Text style={s.small}>@{me.username}</Text></View>
         <Pressable style={s.newChatButton} onPress={() => setPeer(null)}><Text style={s.newChatPlus}>＋</Text></Pressable>
@@ -942,18 +1111,13 @@ export default function Home() {
           ) : null}
           <ScrollView style={s.chat} contentContainerStyle={{paddingBottom:12}}>
             {roomMessages.map(item => {
-              let payload: any = null; try { payload = JSON.parse(item.text); } catch {}
-              const uri = mediaUris[item.id];
               return <View key={item.id} style={[s.bubble,item.mine?s.mine:s.theirs]}>
-                {payload?.mediaId && payload.type === 'image' && uri ? <Image source={{uri}} style={{width:250,height:220,borderRadius:12}} resizeMode="contain" />
-                : payload?.mediaId && payload.type === 'video' && uri ? <NativeVideo uri={uri} />
-                : <Text style={s.messageText}>{payload?.mediaId ? (payload.type === 'video' ? '🎬 Video indiriliyor…' : '🖼 Fotoğraf indiriliyor…') : item.text}</Text>}
+                <MediaMessage item={item} uri={mediaUris[item.id]} />
               </View>;
             })}
           </ScrollView>
+          {renderMediaActions()}
           <View style={s.sendRow}>
-            <Pressable style={[s.smallButton,{paddingHorizontal:10,opacity:mediaBusy?0.55:1}]} disabled={mediaBusy} onPress={() => void sendMedia('image')}><Text style={s.buttonText}>＋ Foto</Text></Pressable>
-            <Pressable style={[s.smallButton,{paddingHorizontal:10,opacity:mediaBusy?0.55:1}]} disabled={mediaBusy} onPress={() => void sendMedia('video')}><Text style={s.buttonText}>＋ Video</Text></Pressable>
             <TextInput style={[s.input,{flex:1}]} placeholder="Mesaj yaz" value={roomDraft} onChangeText={setRoomDraft} multiline />
             <Pressable style={s.smallButton} onPress={() => void sendRoomText()}><Text style={s.buttonText}>Gönder</Text></Pressable>
           </View>
@@ -967,7 +1131,8 @@ export default function Home() {
                 style={s.iconButton}
                 accessibilityRole="button"
                 accessibilityLabel="Sesli arama"
-                disabled
+                disabled={Boolean(call) || voiceBusy}
+                onPress={async () => { await voiceAction.current?.(false); startCall(peer.username, 'audio'); }}
               >
                 <Svg width={30} height={30} viewBox="0 0 30 30" fill="none">
                   <Path d="M8.05 4.75 11.1 4.2c.72-.13 1.42.3 1.63 1l1.28 4.2c.18.6-.05 1.24-.56 1.58l-1.92 1.28a16.4 16.4 0 0 0 7.43 7.43l1.28-1.92c.34-.51.98-.74 1.58-.56l4.2 1.28c.7.21 1.13.91 1 1.63l-.55 3.05c-.13.72-.76 1.24-1.49 1.24C12.08 24.43 5.57 17.92 5.57 10.1c0-.73.52-1.36 1.24-1.49Z" stroke="#263746" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
@@ -977,7 +1142,8 @@ export default function Home() {
                 style={s.iconButton}
                 accessibilityRole="button"
                 accessibilityLabel="Görüntülü arama"
-                disabled
+                disabled={Boolean(call) || voiceBusy}
+                onPress={async () => { await voiceAction.current?.(false); startCall(peer.username, 'video'); }}
               >
                 <Svg width={30} height={30} viewBox="0 0 30 30" fill="none">
                   <Rect x={3.8} y={7.2} width={16.2} height={15.6} rx={3.1} stroke="#263746" strokeWidth={1.8} />
@@ -991,28 +1157,13 @@ export default function Home() {
             contentContainerStyle={{ paddingBottom: 12 }}
           >
             {messages.map(item => {
-              let payload: any = null;
-              try { payload = JSON.parse(item.text); } catch {}
-              const uri = mediaUris[item.id];
-              return (
-                <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}>
-                  {payload?.mediaId && payload.type === 'image' && uri
-                    ? <Image source={{ uri }} style={{ width: 250, height: 220, borderRadius: 12 }} resizeMode="contain" />
-                    : payload?.mediaId && payload.type === 'video' && uri
-                      ? <NativeVideo uri={uri} />
-                      : <Text style={s.messageText}>{payload?.mediaId ? (payload.type === 'video' ? '🎬 Video indiriliyor…' : '🖼 Fotoğraf indiriliyor…') : item.text}</Text>}
-                </View>
-              );
+              return <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}>
+                <MediaMessage item={item} uri={mediaUris[item.id]} />
+              </View>;
             })}
           </ScrollView>
-
+          {renderMediaActions()}
           <View style={s.sendRow}>
-            <Pressable style={[s.smallButton, { paddingHorizontal: 13, opacity: mediaBusy ? 0.55 : 1 }]} disabled={mediaBusy} onPress={() => void sendMedia('image')}>
-              <Text style={s.buttonText}>＋ Foto</Text>
-            </Pressable>
-            <Pressable style={[s.smallButton, { paddingHorizontal: 13, opacity: mediaBusy ? 0.55 : 1 }]} disabled={mediaBusy} onPress={() => void sendMedia('video')}>
-              <Text style={s.buttonText}>＋ Video</Text>
-            </Pressable>
             <TextInput
               style={[s.input, { flex: 1, marginBottom: 0 }]}
               placeholder="Mesaj yaz"
@@ -1076,7 +1227,11 @@ const s = StyleSheet.create({
   smallButton:{backgroundColor:'#38586B',borderRadius:14,paddingHorizontal:18,paddingVertical:17,marginBottom:0},
   heading:{fontSize:19,fontWeight:'700',color:'#263746',marginVertical:10},
   chatHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingVertical:14,borderBottomWidth:1,borderBottomColor:'#E4E9EE',marginBottom:12},
-  callActions:{flexDirection:'row',alignItems:'center',gap:8},
+  mediaActions:{flexDirection:'row',flexWrap:'wrap',gap:6,marginBottom:6},
+  callActions:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:8},
+  callPanel:{padding:12,backgroundColor:'#EEF4F6',gap:8,borderRadius:12},
+  callVideo:{height:180,backgroundColor:'#122231',borderRadius:10,overflow:'hidden'},
+  callPreview:{position:'absolute',right:8,bottom:8,width:64,height:90},
   iconButton:{width:58,height:58,borderRadius:18,backgroundColor:'#EEF2F4',alignItems:'center',justifyContent:'center'},
   chat:{flex:1,backgroundColor:'#FFFFFF',padding:10},
   bubble:{maxWidth:'85%',padding:13,borderRadius:20,marginVertical:6},
