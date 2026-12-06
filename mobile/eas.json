@@ -49,6 +49,11 @@
     }
   },
   "submit": {
+    "testflight": {
+      "ios": {
+        "ascAppId": "6843788647"
+      }
+    },
     "googlePlayInternal": {
       "android": {
         "track": "internal",
