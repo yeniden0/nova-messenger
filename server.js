@@ -131,7 +131,7 @@ async function init() {
       object_key TEXT UNIQUE NOT NULL,
       file_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
-      media_type TEXT NOT NULL CHECK (media_type IN ('image','video')),
+      media_type TEXT NOT NULL CHECK (media_type IN ('image','video','audio','document')),
       size_bytes BIGINT NOT NULL,
       duration_seconds DOUBLE PRECISION,
       completed_at TIMESTAMPTZ,
@@ -139,6 +139,20 @@ async function init() {
     );
     ALTER TABLE media_attachments ALTER COLUMN recipient_id DROP NOT NULL;
     ALTER TABLE media_attachments ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT false;
+    DO $media_type_migration$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'media_attachments'::regclass
+          AND conname = 'media_attachments_media_type_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%document%'
+      ) THEN
+        ALTER TABLE media_attachments DROP CONSTRAINT media_attachments_media_type_check;
+        ALTER TABLE media_attachments ADD CONSTRAINT media_attachments_media_type_check
+          CHECK (media_type IN ('image', 'video', 'audio', 'document'));
+      END IF;
+    END
+    $media_type_migration$;
     CREATE TABLE IF NOT EXISTS media_attachment_recipients (
       media_id UUID NOT NULL REFERENCES media_attachments(id) ON DELETE CASCADE,
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -362,16 +376,25 @@ app.post('/api/media/init', auth, asyncRoute(async (req, res) => {
     purpose: z.enum(['chat','discover']).default('chat'),
     fileName: z.string().trim().min(1).max(255),
     mimeType: z.string().min(3).max(120),
-    mediaType: z.enum(['image','video']),
+    mediaType: z.enum(['image','video','audio','document']),
     sizeBytes: z.number().int().positive(),
     durationSeconds: z.number().finite().positive().optional()
   }).parse(req.body);
-  const maxBytes = data.mediaType === 'video' ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
-  if (data.sizeBytes > maxBytes) return res.status(413).json({ error: data.mediaType === 'video' ? 'Video en fazla 100 MB olabilir.' : 'Fotoğraf en fazla 25 MB olabilir.' });
-  const allowedMime = data.mediaType === 'video'
-    ? /^video\/(mp4|quicktime|webm|3gpp|x-m4v)$/i
-    : /^image\/(jpeg|png|webp|heic|heif|avif)$/i;
-  if (!allowedMime.test(data.mimeType)) return res.status(400).json({ error: 'Desteklenmeyen medya biçimi.' });
+  const maxMB = { image: 25, video: 100, audio: 25, document: 100 }[data.mediaType];
+  const maxBytes = maxMB === 100 ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
+  if (data.sizeBytes > maxBytes) {
+    return res.status(413).json({ error: `Dosya en fazla ${maxMB} MB olabilir.` });
+  }
+  const allowedMime = {
+    video: /^video\/(mp4|quicktime|webm|3gpp|x-m4v)$/i,
+    image: /^image\/(jpeg|png|webp|heic|heif|avif)$/i,
+    audio: /^audio\/(mp4|m4a|x-m4a|aac|mpeg|ogg|webm|wav|x-wav|3gpp)$/i,
+    document: /^application\/octet-stream$/i
+  };
+  if (!allowedMime[data.mediaType].test(data.mimeType)) return res.status(400).json({ error: 'Desteklenmeyen medya biçimi.' });
+  if (data.purpose === 'discover' && !['image', 'video'].includes(data.mediaType)) {
+    return res.status(400).json({ error: 'Keşfet yalnızca fotoğraf ve video kabul eder.' });
+  }
   if (data.purpose === 'discover' && (data.to || data.groupId || data.topicId)) return res.status(400).json({error:'Keşfet paylaşımında sohbet hedefi belirtilmez.'});
   if (data.purpose === 'chat' && [data.to, data.groupId, data.topicId].filter(Boolean).length !== 1) return res.status(400).json({error:'Bir sohbet alıcısı, grup veya konu belirtilmeli.'});
   let recipientIds = [];
