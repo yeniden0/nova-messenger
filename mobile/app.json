@@ -9,6 +9,7 @@
     "userInterfaceStyle": "light",
     "plugins": [
       "expo-router",
+      ["./plugins/with-android-app-label", { "label": "Naber adamım" }],
       "expo-secure-store",
       [
         "expo-image-picker",
