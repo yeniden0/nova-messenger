@@ -1,6 +1,7 @@
 {
   "expo": {
-    "name": "NOVA Messenger",
+    "name": "Naber",
+    "icon": "./assets/nbr-icon.png",
     "slug": "nova-messenger",
     "scheme": "nova",
     "version": "1.1.0",
@@ -12,22 +13,27 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "NOVA sohbetlerinde fotoğraf ve video göndermek için galeri erişimi gerekir.",
-          "cameraPermission": "NOVA ile fotoğraf çekmek için kamera erişimi gerekir."
+          "photosPermission": "Naber sohbetlerinde fotoğraf ve video göndermek için galeri erişimi gerekir.",
+          "cameraPermission": "Naber ile fotoğraf çekmek için kamera erişimi gerekir."
         }
       ],
       "react-native-compressor",
-      "expo-audio",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Naber sesli mesajlar ve aramalar için mikrofon erişimi kullanır."
+        }
+      ],
       [
         "@config-plugins/react-native-webrtc",
         {
-          "cameraPermission": "NOVA görüntülü aramalar için kamera erişimi kullanır.",
-          "microphonePermission": "NOVA sesli mesajlar ve aramalar için mikrofon erişimi kullanır."
+          "cameraPermission": "Naber görüntülü aramalar için kamera erişimi kullanır.",
+          "microphonePermission": "Naber sesli mesajlar ve aramalar için mikrofon erişimi kullanır."
         }
       ]
     ],
     "ios": {
-      "bundleIdentifier": "com.nova.messenger",
+      "bundleIdentifier": "com.nabermessenger.ios",
       "supportsTablet": true,
       "buildNumber": "1"
     },
@@ -44,6 +50,12 @@
     "splash": {
       "backgroundColor": "#122231",
       "resizeMode": "contain"
+    },
+    "owner": "mesutmfs-team",
+    "extra": {
+      "eas": {
+        "projectId": "9b39ecc9-ed9b-4872-bda1-10040b9359f6"
+      }
     }
   }
 }
