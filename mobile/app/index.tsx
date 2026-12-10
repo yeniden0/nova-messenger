@@ -10,7 +10,11 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { Image as ImageCompressor, Video as VideoCompressor } from 'react-native-compressor';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import sodium from 'libsodium-wrappers';
+import sodium from '../lib/sodium';
+import { getRandomValues } from 'expo-crypto';
+import { gcm } from '@noble/ciphers/aes';
+import { pbkdf2Async } from '@noble/hashes/pbkdf2';
+import { sha256 } from '@noble/hashes/sha256';
 import Svg, { Path, Rect } from 'react-native-svg';
 
 const API = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/$/, '');
@@ -342,24 +346,22 @@ export default function Home() {
   };
 
   const makePasswordVault = async (secret: Uint8Array, pass: string) => {
-    const webCrypto = globalThis.crypto;
-    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
-    const salt = webCrypto.getRandomValues(new Uint8Array(16));
-    const nonce = webCrypto.getRandomValues(new Uint8Array(12));
-    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
-    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
-    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, secret as unknown as BufferSource);
-    return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt: b64(salt), nonce: b64(nonce), cipher: b64(new Uint8Array(cipher)) });
+    const salt = getRandomValues(new Uint8Array(16));
+    const nonce = getRandomValues(new Uint8Array(12));
+    const iterations = 310000;
+    const key = await pbkdf2Async(sha256, pass, salt, { c: iterations, dkLen: 32 });
+    const cipher = gcm(key, nonce).encrypt(secret);
+    return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations, salt: b64(salt), nonce: b64(nonce), cipher: b64(cipher) });
   };
 
   const openPasswordVault = async (vault: string, pass: string) => {
-    const webCrypto = globalThis.crypto;
-    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
     const v = JSON.parse(vault);
-    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
-    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt: unb64(v.salt), iterations: v.iterations || 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const key = await pbkdf2Async(sha256, pass, unb64(v.salt), {
+      c: v.iterations || 310000,
+      dkLen: 32
+    });
     try {
-      return new Uint8Array(await webCrypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.nonce) }, key, unb64(v.cipher)));
+      return gcm(key, unb64(v.nonce)).decrypt(unb64(v.cipher));
     } catch {
       throw new Error('Şifreleme anahtarı açılamadı. Şifrenizi kontrol edin.');
     }
@@ -551,12 +553,11 @@ export default function Home() {
     let active = true;
 
     (async () => {
-      await sodium.ready;
-
       const savedToken = await SecureStore.getItemAsync('nova_token');
       if (!savedToken || !active) return;
 
       try {
+        await sodium.ready;
         const user = await api('/api/me', undefined, 'GET', savedToken);
         const key = await SecureStore.getItemAsync(`nova_private_${user.username}`);
 
@@ -982,7 +983,7 @@ export default function Home() {
       >
         <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NBR</Text></View>
         <View style={s.authContent}>
-          <Text style={s.authTitle}>{screen === 'recover' ? 'Hesabını kurtar' : screen === 'register' ? 'Naber’e katıl' : 'Sohbetlerin, özel kalsın.'}</Text>
+          <Text style={s.authTitle}>{screen === 'recover' ? 'Hesabını kurtar' : screen === 'register' ? 'Naber’e katıl' : 'Naber adamım'}</Text>
           <Text style={s.authSubtitle}>{screen === 'recover' ? 'Hesabını açarken oluşturduğun kurtarma anahtarını gir.' : screen === 'register' ? 'Telefon numarası yok. E-posta yok. Sadece Naber.' : 'Bağlantıda kalmanın daha sakin ve güvenli yolu.'}</Text>
 
           <View style={s.fieldGroup}>
