@@ -10,7 +10,11 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { Image as ImageCompressor, Video as VideoCompressor } from 'react-native-compressor';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import sodium from 'libsodium-wrappers';
+import sodium from '../lib/sodium';
+import { getRandomValues } from 'expo-crypto';
+import { gcm } from '@noble/ciphers/aes';
+import { pbkdf2Async } from '@noble/hashes/pbkdf2';
+import { sha256 } from '@noble/hashes/sha256';
 import Svg, { Path, Rect } from 'react-native-svg';
 
 const API = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/$/, '');
@@ -70,8 +74,24 @@ function NativeVideo({ uri }: { uri: string }) {
 const b64 = (bytes: Uint8Array) => sodium.to_base64(bytes, sodium.base64_variants.URLSAFE_NO_PADDING);
 const unb64 = (value: string) => sodium.from_base64(value, sodium.base64_variants.URLSAFE_NO_PADDING);
 
+async function waitForAuthCrypto() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      sodium.ready,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Güvenli oturum başlatılamadı. Uygulamayı kapatıp yeniden aç.')), 10000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default function Home() {
   const [screen, setScreen] = useState<'login'|'register'|'recover'>('login');
+  const [authBusy, setAuthBusy] = useState(false);
+  const authInFlight = useRef(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
@@ -165,7 +185,7 @@ export default function Home() {
 
   const sendMedia = async (kind: MediaKind, source?: MediaSource, target = captureMediaTarget()) => {
     const { currentPeer, current, active, sessionToken } = target;
-    if ((!currentPeer && !active) || !current) { Alert.alert('NOVA', 'Önce bir sohbet açın.'); return; }
+    if ((!currentPeer && !active) || !current) { Alert.alert('Naber', 'Önce bir sohbet açın.'); return; }
     if (mediaInFlight.current) return;
     mediaInFlight.current = true;
     setMediaBusy(true);
@@ -313,17 +333,17 @@ export default function Home() {
   const renderMediaActions = () => (
     <View style={s.mediaActions}>
       {(['image', 'video', 'document'] as const).map((kind, index) => (
-        <Pressable key={kind} style={s.smallButton} disabled={mediaBusy || recordingVoice || voiceBusy}
+        <Pressable key={kind} accessibilityRole="button" style={({pressed}) => [s.mediaButton, pressed && s.pressed]} disabled={mediaBusy || recordingVoice || voiceBusy}
           onPress={() => void sendMedia(kind)}>
-          <Text style={s.buttonText}>{['Fotoğraf', 'Video', 'Belge'][index]}</Text>
+          <Text style={s.mediaButtonText}>{['Fotoğraf', 'Video', 'Belge'][index]}</Text>
         </Pressable>
       ))}
-      <Pressable style={s.smallButton} disabled={mediaBusy || voiceBusy}
+      <Pressable accessibilityRole="button" style={({pressed}) => [s.mediaButton, pressed && s.pressed]} disabled={mediaBusy || voiceBusy}
         onPress={() => recordingVoice ? void voiceAction.current?.(true) : void startVoice()}>
-        <Text style={s.buttonText}>{recordingVoice ? 'Durdur ve gönder' : 'Ses kaydet'}</Text>
+        <Text style={s.mediaButtonText}>{recordingVoice ? 'Durdur ve gönder' : 'Ses kaydet'}</Text>
       </Pressable>
-      {recordingVoice && <Pressable style={s.smallButton} onPress={() => void voiceAction.current?.(false)}>
-        <Text style={s.buttonText}>İptal</Text>
+      {recordingVoice && <Pressable accessibilityRole="button" style={({pressed}) => [s.mediaButton, pressed && s.pressed]} onPress={() => void voiceAction.current?.(false)}>
+        <Text style={s.mediaButtonText}>İptal</Text>
       </Pressable>}
     </View>
   );
@@ -342,24 +362,22 @@ export default function Home() {
   };
 
   const makePasswordVault = async (secret: Uint8Array, pass: string) => {
-    const webCrypto = globalThis.crypto;
-    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
-    const salt = webCrypto.getRandomValues(new Uint8Array(16));
-    const nonce = webCrypto.getRandomValues(new Uint8Array(12));
-    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
-    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
-    const cipher = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, secret as unknown as BufferSource);
-    return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt: b64(salt), nonce: b64(nonce), cipher: b64(new Uint8Array(cipher)) });
+    const salt = getRandomValues(new Uint8Array(16));
+    const nonce = getRandomValues(new Uint8Array(12));
+    const iterations = 310000;
+    const key = await pbkdf2Async(sha256, pass, salt, { c: iterations, dkLen: 32 });
+    const cipher = gcm(key, nonce).encrypt(secret);
+    return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iterations, salt: b64(salt), nonce: b64(nonce), cipher: b64(cipher) });
   };
 
   const openPasswordVault = async (vault: string, pass: string) => {
-    const webCrypto = globalThis.crypto;
-    if (!webCrypto?.subtle) throw new Error('Bu cihaz güvenli anahtar şifrelemesini desteklemiyor. Uygulamayı güncelleyin.');
     const v = JSON.parse(vault);
-    const material = await webCrypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
-    const key = await webCrypto.subtle.deriveKey({ name: 'PBKDF2', salt: unb64(v.salt), iterations: v.iterations || 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const key = await pbkdf2Async(sha256, pass, unb64(v.salt), {
+      c: v.iterations || 310000,
+      dkLen: 32
+    });
     try {
-      return new Uint8Array(await webCrypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(v.nonce) }, key, unb64(v.cipher)));
+      return gcm(key, unb64(v.nonce)).decrypt(unb64(v.cipher));
     } catch {
       throw new Error('Şifreleme anahtarı açılamadı. Şifrenizi kontrol edin.');
     }
@@ -551,12 +569,11 @@ export default function Home() {
     let active = true;
 
     (async () => {
-      await sodium.ready;
-
       const savedToken = await SecureStore.getItemAsync('nova_token');
       if (!savedToken || !active) return;
 
       try {
+        await sodium.ready;
         const user = await api('/api/me', undefined, 'GET', savedToken);
         const key = await SecureStore.getItemAsync(`nova_private_${user.username}`);
 
@@ -634,7 +651,7 @@ export default function Home() {
 
   const createRoom = async () => {
     const name = roomName.trim();
-    if (!name) { Alert.alert('NOVA', 'Grup veya konu adını girin.'); return; }
+    if (!name) { Alert.alert('Naber', 'Grup veya konu adını girin.'); return; }
     const members = [...new Set(memberNames.split(/[ ,;]+/).map(x => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
     try {
       setRoomBusy(true);
@@ -677,14 +694,14 @@ export default function Home() {
 
   const addTopicMembers = async () => {
     const room = roomRef.current;
-    if (!room || room.mode !== 'topics') { Alert.alert('NOVA', 'Katılımcı eklemek için bir konu sohbeti açın.'); return; }
+    if (!room || room.mode !== 'topics') { Alert.alert('Naber', 'Katılımcı eklemek için bir konu sohbeti açın.'); return; }
     const names = [...new Set(memberNames.split(/[ ,;]+/).map(x => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
-    if (!names.length) { Alert.alert('NOVA', 'Eklenecek kullanıcı adını yazın.'); return; }
+    if (!names.length) { Alert.alert('Naber', 'Eklenecek kullanıcı adını yazın.'); return; }
     try {
       const result = await api(`/api/topics/${room.id}/members`, { members: names });
       setRoomMembers(result.members || []);
       setMemberNames('');
-      Alert.alert('NOVA', 'Katılımcılar eklendi. Yeni katılımcılar bundan sonraki mesajları alır.');
+      Alert.alert('Naber', 'Katılımcılar eklendi. Yeni katılımcılar bundan sonraki mesajları alır.');
     } catch (error: any) { Alert.alert('Katılımcı eklenemedi', error.message || 'İşlem başarısız.'); }
   };
 
@@ -715,9 +732,9 @@ export default function Home() {
 
   const register = async () => {
 
-    if (password.length < 6) { Alert.alert('NOVA', 'Şifre en az 6 karakter olmalı.'); return; }
+    if (password.length < 6) { Alert.alert('Naber', 'Şifre en az 6 karakter olmalı.'); return; }
     try {
-      await sodium.ready;
+      await waitForAuthCrypto();
 
       const kp = sodium.crypto_box_keypair();
       const recoveryBytes = sodium.randombytes_buf(32);
@@ -743,13 +760,13 @@ export default function Home() {
       setRecoveryShown(recoveryKey);
       connectSocket(result.token);
     } catch (error: any) {
-      Alert.alert('NOVA', error.message);
+      Alert.alert('Naber', error.message);
     }
   };
 
   const login = async () => {
     try {
-      await sodium.ready;
+      await waitForAuthCrypto();
 
       const result = await api('/api/login', {
         username: username.trim().toLowerCase(),
@@ -775,14 +792,14 @@ export default function Home() {
       await storeSession(result.token, result.user, secret);
       connectSocket(result.token);
     } catch (error: any) {
-      Alert.alert('NOVA', error.message);
+      Alert.alert('Naber', error.message);
     }
   };
 
   const recover = async () => {
-    if (newPassword.length < 6) { Alert.alert('NOVA', 'Yeni şifre en az 6 karakter olmalı.'); return; }
+    if (newPassword.length < 6) { Alert.alert('Naber', 'Yeni şifre en az 6 karakter olmalı.'); return; }
     try {
-      await sodium.ready;
+      await waitForAuthCrypto();
 
       const name = username.trim().toLowerCase();
 
@@ -816,7 +833,7 @@ export default function Home() {
       connectSocket(result.token);
       setScreen('login');
 
-      Alert.alert('NOVA', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
+      Alert.alert('Naber', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
     } catch (error: any) {
       Alert.alert('Hesap kurtarma', error.message);
     }
@@ -847,7 +864,7 @@ export default function Home() {
       await loadHistory(user.username);
       await syncPending();
     } catch (error: any) {
-      Alert.alert('NOVA', error.message);
+      Alert.alert('Naber', error.message);
     }
   };
 
@@ -953,7 +970,7 @@ export default function Home() {
   if (recoveryShown) {
     return (
       <View style={s.root}>
-        <Text style={s.logo}>NOVA</Text>
+        <Text style={s.logo}>NBR</Text>
         <Text style={s.title}>Kurtarma anahtarın</Text>
         <Text style={s.body}>
           Bu anahtarı güvenli bir yere yaz. Telefonunu kaybedersen hesabını ve şifreleme anahtarını kurtarmak için gerekecek. Bu anahtar tekrar gösterilemez.
@@ -965,7 +982,7 @@ export default function Home() {
           style={s.button}
           onPress={() => {
             setRecoveryShown('');
-            Alert.alert('NOVA', 'Anahtarı güvenli bir yere kaydettiğinden emin ol.');
+            Alert.alert('Naber', 'Anahtarı güvenli bir yere kaydettiğinden emin ol.');
           }}
         >
           <Text style={s.buttonText}>Kaydettim, devam et</Text>
@@ -974,16 +991,33 @@ export default function Home() {
     );
   }
 
+  const submitAuth = async () => {
+    if (authInFlight.current) return;
+    if (!username.trim() || (screen === 'recover' ? !recoveryKeyInput.trim() : !password)) {
+      Alert.alert('Naber', 'Gerekli alanları doldur.');
+      return;
+    }
+    authInFlight.current = true;
+    setAuthBusy(true);
+    try {
+      await (screen === 'register' ? register : screen === 'recover' ? recover : login)();
+    } finally {
+      authInFlight.current = false;
+      setAuthBusy(false);
+    }
+  };
+
   if (!me) {
     return (
       <KeyboardAvoidingView
-        style={s.authRoot}
+        style={s.authShell}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NOVA</Text></View>
+        <ScrollView contentContainerStyle={s.authRoot} keyboardShouldPersistTaps="handled">
+        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NBR</Text></View>
         <View style={s.authContent}>
-          <Text style={s.authTitle}>{screen === 'recover' ? 'Hesabını kurtar' : screen === 'register' ? 'NOVA’ya katıl' : 'Sohbetlerin, özel kalsın.'}</Text>
-          <Text style={s.authSubtitle}>{screen === 'recover' ? 'Hesabını açarken oluşturduğun kurtarma anahtarını gir.' : screen === 'register' ? 'Telefon numarası yok. E-posta yok. Sadece NOVA.' : 'Bağlantıda kalmanın daha sakin ve güvenli yolu.'}</Text>
+          <Text style={s.authTitle}>{screen === 'recover' ? 'Hesabını kurtar' : screen === 'register' ? 'Naber’e katıl' : 'Naber adamım'}</Text>
+          <Text style={s.authSubtitle}>{screen === 'recover' ? 'Hesabını açarken oluşturduğun kurtarma anahtarını gir.' : screen === 'register' ? 'Telefon numarası yok. E-posta yok. Sadece Naber.' : 'Bağlantıda kalmanın daha sakin ve güvenli yolu.'}</Text>
 
           <View style={s.fieldGroup}>
             <Text style={s.fieldLabel}>Kullanıcı adı</Text>
@@ -1009,16 +1043,17 @@ export default function Home() {
             </View>
           )}
 
-          <Pressable style={s.button} onPress={screen === 'register' ? register : screen === 'recover' ? recover : login}>
-            <Text style={s.buttonText}>{screen === 'register' ? 'Hesap oluştur' : screen === 'recover' ? 'Kurtarma anahtarını doğrula' : 'Giriş yap'}</Text>
+          <Pressable style={s.button} accessibilityRole="button" disabled={authBusy} onPress={submitAuth}>
+            <Text style={s.buttonText}>{authBusy ? 'İşleniyor…' : screen === 'register' ? 'Hesap oluştur' : screen === 'recover' ? 'Kurtarma anahtarını doğrula' : 'Giriş yap'}</Text>
           </Pressable>
           <View style={s.authLinks}>
-            <Pressable onPress={() => setScreen('login')}><Text style={s.authLink}>Giriş yap</Text></Pressable>
-            <Pressable onPress={() => setScreen('register')}><Text style={s.authLink}>Hesap oluştur</Text></Pressable>
-            <Pressable onPress={() => setScreen('recover')}><Text style={s.authLink}>Kurtarma anahtarı</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={authBusy} hitSlop={6} onPress={() => setScreen('login')}><Text style={s.authLink}>Giriş yap</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={authBusy} hitSlop={6} onPress={() => setScreen('register')}><Text style={s.authLink}>Hesap oluştur</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={authBusy} hitSlop={6} onPress={() => setScreen('recover')}><Text style={s.authLink}>Kurtarma anahtarı</Text></Pressable>
           </View>
         </View>
-        <Text style={s.authFooter}>Telefon numarası yok. E-posta yok. Sadece NOVA.</Text>
+        <Text style={s.authFooter}>Telefon numarası yok. E-posta yok. Sadece Naber.</Text>
+        </ScrollView>
       </KeyboardAvoidingView>
     );
   }
@@ -1029,7 +1064,7 @@ export default function Home() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={s.top}>
-        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NOVA</Text></View>
+        <View style={s.authBrand}><View style={s.brandDot} /><Text style={s.logo}>NBR</Text></View>
         <Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable>
       </View>
 
@@ -1059,7 +1094,7 @@ export default function Home() {
 
       <View style={s.shareRow}>
         <Text style={s.small}>Kişisel bağlantın</Text>
-        <Pressable onPress={() => Share.share({ message: `NOVA'da benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}` })}>
+        <Pressable onPress={() => Share.share({ message: `Naber’de benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}` })}>
           <Text style={s.link}>Paylaş</Text>
         </Pressable>
       </View>
@@ -1109,7 +1144,7 @@ export default function Home() {
               <Pressable style={s.smallButton} onPress={() => void addTopicMembers()}><Text style={s.buttonText}>Ekle</Text></Pressable>
             </View>
           ) : null}
-          <ScrollView style={s.chat} contentContainerStyle={{paddingBottom:12}}>
+          <ScrollView style={s.chat} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:12}}>
             {roomMessages.map(item => {
               return <View key={item.id} style={[s.bubble,item.mine?s.mine:s.theirs]}>
                 <MediaMessage item={item} uri={mediaUris[item.id]} />
@@ -1154,6 +1189,7 @@ export default function Home() {
           </View>
           <ScrollView
             style={s.chat}
+            keyboardShouldPersistTaps="handled"
             contentContainerStyle={{ paddingBottom: 12 }}
           >
             {messages.map(item => {
@@ -1191,7 +1227,8 @@ export default function Home() {
 
 const s = StyleSheet.create({
   root:{flex:1,backgroundColor:'#FFFFFF',paddingHorizontal:20,paddingTop:Platform.OS==='ios'?60:38,paddingBottom:18},
-  authRoot:{flex:1,backgroundColor:'#F7F8FA',paddingHorizontal:28,paddingTop:Platform.OS==='ios'?74:48,paddingBottom:26,justifyContent:'space-between'},
+  authShell:{flex:1,backgroundColor:'#F7F8FA'},
+  authRoot:{flexGrow:1,paddingHorizontal:28,paddingTop:Platform.OS==='ios'?74:48,paddingBottom:26,justifyContent:'space-between'},
   authBrand:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:10},
   brandDot:{width:12,height:12,borderRadius:6,backgroundColor:'#38586B'},
   logo:{fontSize:32,fontWeight:'800',color:'#263746',letterSpacing:1.4},
@@ -1227,6 +1264,9 @@ const s = StyleSheet.create({
   smallButton:{backgroundColor:'#38586B',borderRadius:14,paddingHorizontal:18,paddingVertical:17,marginBottom:0},
   heading:{fontSize:19,fontWeight:'700',color:'#263746',marginVertical:10},
   chatHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingVertical:14,borderBottomWidth:1,borderBottomColor:'#E4E9EE',marginBottom:12},
+  mediaButton:{backgroundColor:'#38586B',borderRadius:12,minHeight:44,paddingHorizontal:10,justifyContent:'center'},
+  mediaButtonText:{color:'#FFFFFF',fontWeight:'700',fontSize:13},
+  pressed:{opacity:0.7},
   mediaActions:{flexDirection:'row',flexWrap:'wrap',gap:6,marginBottom:6},
   callActions:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:8},
   callPanel:{padding:12,backgroundColor:'#EEF4F6',gap:8,borderRadius:12},

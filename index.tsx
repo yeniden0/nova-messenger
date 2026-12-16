@@ -197,7 +197,7 @@ export default function Home() {
       await storeSession(result.token, result.user, b64(kp.privateKey));
       setRecoveryShown(recoveryKey);
       connectSocket(result.token);
-    } catch (error: any) { Alert.alert('NOVA', error.message); }
+    } catch (error: any) { Alert.alert('Naber', error.message); }
   };
 
   const login = async () => {
@@ -217,7 +217,7 @@ export default function Home() {
       if (!secret) { Alert.alert('Özel anahtar bulunamadı', 'Bu cihazda şifreleme anahtarı yok. Hesap kurtarma ekranından kurtarma anahtarınızla hesabı kurtarın.'); return; }
       await storeSession(result.token, result.user, secret);
       connectSocket(result.token);
-    } catch (error: any) { Alert.alert('NOVA', error.message); }
+    } catch (error: any) { Alert.alert('Naber', error.message); }
   };
 
   const recover = async () => {
@@ -234,7 +234,7 @@ export default function Home() {
       await storeSession(result.token, result.user, b64(privateBytes));
       connectSocket(result.token);
       setScreen('login');
-      Alert.alert('NOVA', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
+      Alert.alert('Naber', 'Hesabın kurtarıldı ve bu cihazda oturum açıldı.');
     } catch (error: any) { Alert.alert('Hesap kurtarma', error.message); }
   };
 
@@ -247,7 +247,7 @@ export default function Home() {
       peerRef.current = user; setPeer(user); setTarget(user.username);
       await loadHistory(user.username);
       await syncPending();
-    } catch (error: any) { Alert.alert('NOVA', error.message); }
+    } catch (error: any) { Alert.alert('Naber', error.message); }
   };
 
   useEffect(() => {
@@ -298,10 +298,10 @@ export default function Home() {
     setToken(''); setMe(null); setPrivateKey(''); setPeer(null); setMessages([]); setPassword('');
   };
 
-  if (recoveryShown) return <View style={s.root}><Text style={s.logo}>NOVA</Text><Text style={s.title}>Kurtarma anahtarın</Text><Text style={s.body}>Bu anahtarı güvenli bir yere yaz. Telefonunu kaybedersen hesabını ve şifreleme anahtarını kurtarmak için gerekecek. Bu anahtar tekrar gösterilemez.</Text><View style={s.keyBox}><Text selectable style={s.keyText}>{recoveryShown}</Text></View><Pressable style={s.button} onPress={() => { setRecoveryShown(''); Alert.alert('NOVA', 'Anahtarı güvenli bir yere kaydettiğinden emin ol.'); }}><Text style={s.buttonText}>Kaydettim, devam et</Text></Pressable></View>;
+  if (recoveryShown) return <View style={s.root}><Text style={s.logo}>NBR</Text><Text style={s.title}>Kurtarma anahtarın</Text><Text style={s.body}>Bu anahtarı güvenli bir yere yaz. Telefonunu kaybedersen hesabını ve şifreleme anahtarını kurtarmak için gerekecek. Bu anahtar tekrar gösterilemez.</Text><View style={s.keyBox}><Text selectable style={s.keyText}>{recoveryShown}</Text></View><Pressable style={s.button} onPress={() => { setRecoveryShown(''); Alert.alert('Naber', 'Anahtarı güvenli bir yere kaydettiğinden emin ol.'); }}><Text style={s.buttonText}>Kaydettim, devam et</Text></Pressable></View>;
 
   if (!me) return <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-    <Text style={s.logo}>NOVA</Text><Text style={s.tagline}>Telefon numarası yok. E-posta yok.</Text>
+    <Text style={s.logo}>NBR</Text><Text style={s.tagline}>Telefon numarası yok. E-posta yok.</Text>
     <View style={s.tabs}><Text onPress={() => setScreen('login')} style={[s.tab, screen === 'login' && s.activeTab]}>Giriş</Text><Text onPress={() => setScreen('register')} style={[s.tab, screen === 'register' && s.activeTab]}>Hesap oluştur</Text><Text onPress={() => setScreen('recover')} style={[s.tab, screen === 'recover' && s.activeTab]}>Kurtarma</Text></View>
     <TextInput style={s.input} placeholder="Kullanıcı adı" autoCapitalize="none" autoCorrect={false} value={username} onChangeText={setUsername}/>
     {screen !== 'recover' ? <TextInput style={s.input} placeholder="Şifre (en az 12 karakter)" secureTextEntry value={password} onChangeText={setPassword}/> : <>
@@ -313,8 +313,8 @@ export default function Home() {
   </KeyboardAvoidingView>;
 
   return <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-    <View style={s.top}><View><Text style={s.logo}>NOVA</Text><Text style={s.small}>@{me.username}</Text></View><Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable></View>
-    <View style={s.shareRow}><Text style={s.small}>Kişisel bağlantın hazır</Text><Pressable onPress={() => Share.share({ message: `NOVA'da benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}` })}><Text style={s.link}>Bağlantıyı paylaş</Text></Pressable></View>
+    <View style={s.top}><View><Text style={s.logo}>NBR</Text><Text style={s.small}>@{me.username}</Text></View><Pressable onPress={logout}><Text style={s.logout}>Çıkış</Text></Pressable></View>
+    <View style={s.shareRow}><Text style={s.small}>Kişisel bağlantın hazır</Text><Pressable onPress={() => Share.share({ message: `Naber’de benimle sohbet et: ${APP_LINK_BASE ? `${APP_LINK_BASE}/u/${me?.username}` : `nova://user/${me?.username}`}` })}><Text style={s.link}>Bağlantıyı paylaş</Text></Pressable></View>
     <View style={s.searchRow}><TextInput style={[s.input, { flex: 1, marginBottom: 0 }]} placeholder="Kullanıcı adıyla sohbet bul" autoCapitalize="none" value={target} onChangeText={setTarget}/><Pressable style={s.smallButton} onPress={() => openChat()}><Text style={s.buttonText}>Aç</Text></Pressable></View>
     {peer ? <><Text style={s.heading}>@{peer.username}</Text><ScrollView style={s.chat} contentContainerStyle={{ paddingBottom: 12 }}>{messages.map(item => <View key={item.id} style={[s.bubble, item.mine ? s.mine : s.theirs]}><Text style={s.messageText}>{item.text}</Text></View>)}</ScrollView><View style={s.sendRow}><TextInput style={[s.input, { flex: 1, marginBottom: 0 }]} placeholder="Mesaj yaz" value={draft} onChangeText={setDraft} multiline/><Pressable style={s.smallButton} onPress={send}><Text style={s.buttonText}>Gönder</Text></Pressable></View></> : <View style={s.empty}><Text style={s.body}>Sohbet başlatmak için kullanıcı adını yaz.</Text></View>}
     <Text style={s.note}>Mesajlar cihazında saklanır. Teslim edilmemiş şifreli mesajlar alıcı teslim alana kadar sunucuda bekler.</Text>
